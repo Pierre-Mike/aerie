@@ -1,8 +1,8 @@
 // The app's config: merges the entity files and routes. Entities live with
-// their features in src/features/.
+// their features in this folder's features/.
 
-import { defineConfig } from "./engine/entity.ts";
-import type { Cfg, DbOf } from "./engine/types.ts";
+import { defineConfig } from "../../src/engine/entity.ts";
+import type { Cfg, DbOf } from "../../src/engine/types.ts";
 import { users } from "./features/users/users.ts";
 import { posts } from "./features/posts/posts.ts";
 import { health } from "./routes/health.ts";

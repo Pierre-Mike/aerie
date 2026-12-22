@@ -6,7 +6,7 @@ import { createStore, type Store } from "../src/engine/store.ts";
 import { buildApp } from "../src/engine/build.ts";
 import { defineRoute } from "../src/engine/route.ts";
 import type { Auth, Cfg, EntityDef } from "../src/engine/types.ts";
-import { buildConfig, type DB } from "../src/config.ts";
+import { buildConfig, type DB } from "../samples/worker/config.ts";
 
 const as = (userId: string, role?: string): Auth => ({ userId, role, raw: {} });
 const alice = as("alice", "user");

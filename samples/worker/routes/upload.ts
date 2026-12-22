@@ -1,7 +1,7 @@
 // Upload route — accepts a binary body and stores it via platform.storage.
 // Returns the storage key, which the caller saves into a `file` field on an entity.
 
-import { defineRoute } from "../engine/route.ts";
+import { defineRoute } from "../../../src/engine/route.ts";
 
 export const upload = defineRoute({
   method: "POST",

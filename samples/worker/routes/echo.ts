@@ -1,6 +1,6 @@
 // Authenticated echo route — demonstrates body validation + role gating + auth ctx.
 
-import { defineRoute } from "../engine/route.ts";
+import { defineRoute } from "../../../src/engine/route.ts";
 
 const echoBody = {
   parse: (input: unknown): { message: string } => {

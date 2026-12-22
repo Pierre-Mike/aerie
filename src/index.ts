@@ -1,13 +1,32 @@
-// Cloudflare Workers entry point.
-
-import { buildApp } from "./engine/build.ts";
-import { cloudflarePlatform } from "./adapters/cloudflare.ts";
-import { buildConfig, type DB } from "./config.ts";
+// The `aerie` package root: library code only. It loads no config, routes or
+// adapter; a runnable app that uses it is in samples/worker/.
 
 export { createStore } from "./engine/store.ts";
+export { buildApp } from "./engine/build.ts";
+export type { BuildOpts } from "./engine/build.ts";
+export { defineRoute } from "./engine/route.ts";
 export { defineConfig, defineEntity } from "./engine/entity.ts";
 export type { DbOfList, Entity, EntityConfig } from "./engine/entity.ts";
-export type { InputOf } from "./engine/types.ts";
+export type {
+  Auth,
+  Cfg,
+  DbOf,
+  EntityDef,
+  FieldDef,
+  FieldType,
+  HookCtx,
+  Hooks,
+  InputOf,
+  Policy,
+  Method,
+  RelationDef,
+  RouteCtx,
+  RouteDef,
+  RoutePolicy,
+  RowOf,
+  Validator,
+} from "./engine/types.ts";
+export type { Platform, Storage } from "./engine/platform.ts";
 export type { FieldProblem } from "./engine/validate.ts";
 export type {
   AnyStore,
@@ -27,18 +46,3 @@ export type {
   StoreReadOpts,
   Where,
 } from "./engine/store.ts";
-
-export interface Env {
-  DB: D1Database;
-  JWT_SECRET: string;
-  FILES?: R2Bucket;
-}
-
-export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
-    const cfg = buildConfig(env.JWT_SECRET);
-    const platform = cloudflarePlatform<DB>(env.DB, env.FILES);
-    const app = buildApp(cfg, platform);
-    return app.fetch(req);
-  },
-};
