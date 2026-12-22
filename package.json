@@ -6,92 +6,152 @@
   "license": "MIT",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
+      "types": [
+        "./dist/index.d.ts",
+        "./src/index.ts"
+      ],
       "bun": "./src/index.ts",
+      "workerd": "./src/index.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
     "./client": {
-      "types": "./dist/client.d.ts",
+      "types": [
+        "./dist/client.d.ts",
+        "./src/client.ts"
+      ],
       "bun": "./src/client.ts",
+      "workerd": "./src/client.ts",
       "import": "./dist/client.js",
       "default": "./dist/client.js"
     },
     "./store": {
-      "types": "./dist/engine/store.d.ts",
+      "types": [
+        "./dist/engine/store.d.ts",
+        "./src/engine/store.ts"
+      ],
       "bun": "./src/engine/store.ts",
+      "workerd": "./src/engine/store.ts",
       "import": "./dist/engine/store.js",
       "default": "./dist/engine/store.js"
     },
     "./entity": {
-      "types": "./dist/engine/entity.d.ts",
+      "types": [
+        "./dist/engine/entity.d.ts",
+        "./src/engine/entity.ts"
+      ],
       "bun": "./src/engine/entity.ts",
+      "workerd": "./src/engine/entity.ts",
       "import": "./dist/engine/entity.js",
       "default": "./dist/engine/entity.js"
     },
     "./auth": {
-      "types": "./dist/engine/auth.d.ts",
+      "types": [
+        "./dist/engine/auth.d.ts",
+        "./src/engine/auth.ts"
+      ],
       "bun": "./src/engine/auth.ts",
+      "workerd": "./src/engine/auth.ts",
       "import": "./dist/engine/auth.js",
       "default": "./dist/engine/auth.js"
     },
     "./testing": {
-      "types": "./dist/testing.d.ts",
+      "types": [
+        "./dist/testing.d.ts",
+        "./src/testing.ts"
+      ],
       "bun": "./src/testing.ts",
+      "workerd": "./src/testing.ts",
       "import": "./dist/testing.js",
       "default": "./dist/testing.js"
     },
     "./drizzle": {
-      "types": "./dist/engine/drizzle.d.ts",
+      "types": [
+        "./dist/engine/drizzle.d.ts",
+        "./src/engine/drizzle.ts"
+      ],
       "bun": "./src/engine/drizzle.ts",
+      "workerd": "./src/engine/drizzle.ts",
       "import": "./dist/engine/drizzle.js",
       "default": "./dist/engine/drizzle.js"
     },
     "./route": {
-      "types": "./dist/engine/route.d.ts",
+      "types": [
+        "./dist/engine/route.d.ts",
+        "./src/engine/route.ts"
+      ],
       "bun": "./src/engine/route.ts",
+      "workerd": "./src/engine/route.ts",
       "import": "./dist/engine/route.js",
       "default": "./dist/engine/route.js"
     },
     "./engine": {
-      "types": "./dist/engine/build.d.ts",
+      "types": [
+        "./dist/engine/build.d.ts",
+        "./src/engine/build.ts"
+      ],
       "bun": "./src/engine/build.ts",
+      "workerd": "./src/engine/build.ts",
       "import": "./dist/engine/build.js",
       "default": "./dist/engine/build.js"
     },
     "./types": {
-      "types": "./dist/engine/types.d.ts",
+      "types": [
+        "./dist/engine/types.d.ts",
+        "./src/engine/types.ts"
+      ],
       "bun": "./src/engine/types.ts",
+      "workerd": "./src/engine/types.ts",
       "import": "./dist/engine/types.js",
       "default": "./dist/engine/types.js"
     },
     "./platform": {
-      "types": "./dist/engine/platform.d.ts",
+      "types": [
+        "./dist/engine/platform.d.ts",
+        "./src/engine/platform.ts"
+      ],
       "bun": "./src/engine/platform.ts",
+      "workerd": "./src/engine/platform.ts",
       "import": "./dist/engine/platform.js",
       "default": "./dist/engine/platform.js"
     },
     "./adapters/cloudflare": {
-      "types": "./dist/adapters/cloudflare.d.ts",
+      "types": [
+        "./dist/adapters/cloudflare.d.ts",
+        "./src/adapters/cloudflare.ts"
+      ],
       "bun": "./src/adapters/cloudflare.ts",
+      "workerd": "./src/adapters/cloudflare.ts",
       "import": "./dist/adapters/cloudflare.js",
       "default": "./dist/adapters/cloudflare.js"
     },
     "./adapters/node-sqlite": {
-      "types": "./dist/adapters/node-sqlite.d.ts",
+      "types": [
+        "./dist/adapters/node-sqlite.d.ts",
+        "./src/adapters/node-sqlite.ts"
+      ],
       "bun": "./src/adapters/node-sqlite.ts",
+      "workerd": "./src/adapters/node-sqlite.ts",
       "import": "./dist/adapters/node-sqlite.js",
       "default": "./dist/adapters/node-sqlite.js"
     },
     "./adapters/bun-sqlite": {
-      "types": "./dist/adapters/bun-sqlite.d.ts",
+      "types": [
+        "./dist/adapters/bun-sqlite.d.ts",
+        "./src/adapters/bun-sqlite.ts"
+      ],
       "bun": "./src/adapters/bun-sqlite.ts",
+      "workerd": "./src/adapters/bun-sqlite.ts",
       "import": "./dist/adapters/bun-sqlite.js",
       "default": "./dist/adapters/bun-sqlite.js"
     },
     "./adapters/fs-storage": {
-      "types": "./dist/adapters/fs-storage.d.ts",
+      "types": [
+        "./dist/adapters/fs-storage.d.ts",
+        "./src/adapters/fs-storage.ts"
+      ],
       "bun": "./src/adapters/fs-storage.ts",
+      "workerd": "./src/adapters/fs-storage.ts",
       "import": "./dist/adapters/fs-storage.js",
       "default": "./dist/adapters/fs-storage.js"
     }

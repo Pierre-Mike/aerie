@@ -52,11 +52,9 @@ bun add github:Pierre-Mike/aerie#<tag-or-commit>
 npm install github:Pierre-Mike/aerie#<tag-or-commit>
 ```
 
-On Bun, imports resolve to the TypeScript sources, so nothing has to be built to run. Node, Wrangler and the type checker use the JavaScript and declarations in `dist/`. `dist/` is not in git: the `prepare` script builds it. npm runs that script on a git install. Bun runs it only for packages you trust, so add this to your app's `package.json` before `bun add`:
+`dist/` (JavaScript and type declarations) is not in git. The `prepare` script builds it, and npm runs that script on a git install, so Node needs the npm install.
 
-```json
-{ "trustedDependencies": ["aerie"] }
-```
+Bun does not run it, and does not need to: Bun and Wrangler resolve to the TypeScript sources, and the type checker falls back to them when `dist/` is missing. That fallback needs `"moduleResolution": "Bundler"`, `"allowImportingTsExtensions": true` and `"noEmit": true`, which `bun init` sets. Do not add `aerie` to `trustedDependencies`: Bun would run `prepare` without the build tools and the install would fail.
 
 `hono`, `jose`, `jsep` and `kysely` come with aerie. Add these yourself when you import what needs them:
 
