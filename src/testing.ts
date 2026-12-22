@@ -32,10 +32,8 @@ async function createTable(db: Kysely<any>, name: string, entity: EntityDef): Pr
   const managed = entity.timestamps ? ["createdAt", "updatedAt"] : [];
   for (const [field, def] of Object.entries(entity.fields)) {
     if (field === "id" || managed.includes(field)) continue;
-    const { type, required, fallback } = spec(def);
-    table = table.addColumn(field, SQLITE_TYPE[type], (c) =>
-      required && fallback === undefined ? c.notNull() : c,
-    );
+    const { type, required } = spec(def);
+    table = table.addColumn(field, SQLITE_TYPE[type], (c) => (required ? c.notNull() : c));
   }
   for (const field of managed) table = table.addColumn(field, "text", (c) => c.notNull());
   await table.execute();

@@ -39,7 +39,7 @@ describe("testStore", () => {
       ["id", "text", 1, 1],
       ["title", "text", 1, 0],
       ["count", "integer", 1, 0],
-      ["done", "integer", 0, 0],
+      ["done", "integer", 1, 0], // required, with a default: never null
       ["due", "text", 0, 0],
       ["cover", "text", 0, 0],
       ["ownerId", "text", 1, 0],
