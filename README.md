@@ -53,6 +53,91 @@ bun run migrate:local       # apply migrations to local D1
 bun run dev                 # wrangler dev → http://localhost:8787
 ```
 
+## One file per feature
+
+When an app is split by feature, each feature declares the entities it owns in its own file, and the config merges them:
+
+```
+src/
+  config.ts
+  features/
+    users/users.ts
+    orders/orders.ts
+```
+
+```ts
+// src/features/users/users.ts
+import { defineEntity } from "aerie/entity";
+
+export const users = defineEntity("users", {
+  fields: { name: "string", email: "string" },
+  policies: { create: { roles: ["admin"] }, read: "public", update: { rule: "row.id == auth.userId" }, delete: { roles: ["admin"] } },
+});
+```
+
+```ts
+// src/features/orders/orders.ts
+import { defineEntity } from "aerie/entity";
+import { users } from "../users/users.ts";
+
+export const orders = defineEntity("orders", {
+  fields: { item: "string", buyerId: "string", buyerName: { type: "string", required: false } },
+  policies: { create: "authenticated", read: { rule: "row.buyerId == auth.userId" }, update: { roles: ["admin"] }, delete: { roles: ["admin"] } },
+  relations: { buyer: { kind: "belongsTo", target: "users", fk: "buyerId" } },
+  uses: [users],                          // the other entities the hooks work with
+  hooks: {
+    beforeCreate: async (row, ctx) => {
+      const buyer = await ctx.store.users.get(String(row.buyerId), { auth: "system" });   // typed
+      return { ...row, buyerName: buyer.ok ? buyer.value.name : "" };
+    },
+  },
+});
+```
+
+```ts
+// src/config.ts
+import { defineConfig } from "aerie/entity";
+import type { DbOf } from "aerie/types";
+import { users } from "./features/users/users.ts";
+import { orders } from "./features/orders/orders.ts";
+
+export const cfg = defineConfig({
+  jwt: { secret, userIdClaim: "sub", roleClaim: "role" },
+  entities: [users, orders],
+});
+export type DB = DbOf<typeof cfg>;        // row types, written once
+```
+
+`defineConfig` throws at startup when two entities share a name, or when a relation or `uses` names an entity that is not in the list. No entity can be named `only`, since that is a store method.
+
+A feature can take a store that holds its own tables and nothing else:
+
+```ts
+const store = createStore<DB>(cfg, platform).only("orders");
+
+await store.orders.list({ auth, include: ["buyer"] });   // reads users under its read policy
+await store.users.list({ auth });                        // type error, and no such property
+```
+
+Relations still reach outside the scope, read-only: a `belongsTo` write checks that the target exists, and `include` returns what the caller may read.
+
+Hooks in an entity file get `ctx.store` with the entity itself plus whatever `uses` lists, typed. Custom routes do the same with `uses`:
+
+```ts
+export const myOrders = defineRoute({
+  method: "GET",
+  path: "/my-orders",
+  auth: "authenticated",
+  uses: [orders],
+  handler: async ({ auth, store }) => {
+    const res = await store.orders.list({ auth });       // typed, orders only
+    return res.ok ? res.value : [];
+  },
+});
+```
+
+The single-object config shown at the top keeps working. There, hooks and routes without `uses` get every entity.
+
 ## Adapters
 
 An adapter builds the `Platform` (database and storage) the engine runs on.
@@ -67,7 +152,7 @@ An adapter builds the `Platform` (database and storage) the engine runs on.
 
 ## Custom routes
 
-CRUD lives in `config.ts`. Anything else is one function per file, registered in the same config:
+CRUD comes from the entities in the config. Anything else is one function per file, registered in the same config:
 
 ```ts
 // src/routes/checkout.ts
@@ -137,7 +222,7 @@ If your rules live in your own functions, turn the generated routes off so no re
 const app = buildApp(cfg, platform, { crud: false });   // auth + custom routes only
 ```
 
-Custom route handlers and hooks get the same store in their context (`ctx.store as Store<DB>` for typed rows).
+Custom route handlers and hooks get the store in their context. With `uses` it is typed and limited to those entities (see "One file per feature"). Without it, in the single-object config, cast for typed rows: `ctx.store as Store<DB>`.
 
 ## Check a token
 
@@ -198,10 +283,11 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-110/110 tests green on Node, and the 27-test store suite passes on Bun. Working today:
+125/125 tests green on Node, and the 27-test store suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation
 - Relations — `belongsTo` (FK validation on write) + `hasMany` (`?include=` expansion on read)
+- Entity files — `defineEntity` per feature, `defineConfig` to merge them, `store.only(...)` for a store scoped to some entities
 - Lifecycle hooks — beforeCreate / afterCreate / beforeUpdate / afterUpdate / beforeDelete / afterDelete
 - Custom routes via `defineRoute` (one file per handler), composed in `cfg.routes`
 - JWT verify — HS256 shared secret or remote JWKS (Clerk / Auth0 / Better-Auth)

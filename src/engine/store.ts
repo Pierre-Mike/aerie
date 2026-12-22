@@ -55,16 +55,24 @@ export type EntityStore<R extends Record<string, unknown>> = {
   delete: (id: string, opts: StoreOpts) => Promise<Result<void>>;
 };
 
-export type Store<DB> = {
+type EntityStores<DB> = {
   [K in keyof DB & string]: DB[K] extends Record<string, unknown> ? EntityStore<DB[K]> : never;
+};
+
+export type Store<DB> = EntityStores<DB> & {
+  /** A store holding the named entities and nothing else. */
+  only<K extends keyof DB & string>(...names: K[]): Store<Pick<DB, K>>;
 };
 
 type Row = Record<string, unknown>;
 /**
- * Erased form: what hooks and route handlers get, since they don't know `DB`.
- * `any` rows so that `ctx.store as Store<DB>` is a plain cast.
+ * Erased form, for hooks and route handlers that don't know `DB`. Entries are
+ * `any` so that `ctx.store as Store<DB>` stays a plain cast next to `only`.
  */
-export type AnyStore = Record<string, EntityStore<any>>;
+export interface AnyStore {
+  [name: string]: any;
+  only(...names: string[]): AnyStore;
+}
 type DynDb = Kysely<Record<string, Row>>;
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
@@ -79,11 +87,34 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // The store treats every table as a Record<string, unknown>; field
   // validation handles shape. Callers keep strict types through `Store<DB>`.
   const db = platform.db as unknown as DynDb;
-  const store: Record<string, EntityStore<Row>> = {};
+  const stores: Record<string, EntityStore<Row>> = {};
+  const store = withOnly(stores);
   for (const [name, entity] of Object.entries(cfg.entities)) {
-    store[name] = entityStore(name, entity, cfg.entities, db, store);
+    if (name === "only") throw new Error("'only' is a store method and cannot name an entity");
+    stores[name] = entityStore(name, entity, cfg.entities, db, store);
+  }
+  // Checked here as well as in `defineConfig`, so the single-object config
+  // fails at startup too, not later inside a hook.
+  for (const [name, entity] of Object.entries(cfg.entities)) {
+    for (const used of entity.uses ?? []) {
+      if (Object.hasOwn(stores, used.name)) continue;
+      throw new Error(`entity '${name}' uses '${used.name}', which is not an entity in this config`);
+    }
   }
   return store as unknown as Store<DB>;
+}
+
+/** Add `only` to a set of entity stores; non-enumerable so walks see entities alone. */
+function withOnly(stores: Record<string, EntityStore<Row>>): AnyStore {
+  const only = (...names: string[]): AnyStore => {
+    const picked: Record<string, EntityStore<Row>> = {};
+    for (const name of names) {
+      if (!Object.hasOwn(stores, name)) throw new Error(`no entity '${name}' in this store`);
+      picked[name] = stores[name]!;
+    }
+    return withOnly(picked);
+  };
+  return Object.defineProperty(stores, "only", { value: only }) as unknown as AnyStore;
 }
 
 function entityStore(
@@ -111,7 +142,8 @@ function entityStore(
     auth: auth === "system" ? null : auth,
     system: auth === "system",
     platform: { db },
-    store,
+    // Picked per call: entities named in `uses` may be built after this one.
+    store: entity.uses ? store.only(name, ...entity.uses.map((u) => u.name)) : store,
   });
 
   const byId = (table: string, id: unknown) =>

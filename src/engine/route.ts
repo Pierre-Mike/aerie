@@ -3,13 +3,20 @@
 
 import type { Hono } from "hono";
 import type { PlatformLite, RouteDef, RouteDefAny, Vars } from "./types.ts";
-import type { AnyStore } from "./store.ts";
+import type { AnyStore, Store } from "./store.ts";
+import type { DbOfList, Entity } from "./entity.ts";
 import { evaluate } from "./policy.ts";
 
 type App = Hono<{ Variables: Vars }>;
 
-/** Identity helper that preserves the body-validator type for handler inference. */
-export function defineRoute<B = undefined>(def: RouteDef<B>): RouteDef<B> {
+type StoreFor<U extends readonly Entity[]> = U extends readonly []
+  ? AnyStore
+  : Store<DbOfList<U>>;
+
+/** Identity helper that infers the handler's body and, from `uses`, its store. */
+export function defineRoute<B = undefined, const U extends readonly Entity[] = []>(
+  def: RouteDef<B, StoreFor<U>> & { uses?: U },
+): RouteDef<B, any> {
   return def;
 }
 
@@ -21,6 +28,8 @@ export function mountRoutes(
 ): void {
   for (const route of routes) {
     const method = route.method.toLowerCase() as "get" | "post" | "patch" | "delete";
+    // Resolved at mount, so a `uses` name the config lacks fails at startup.
+    const routeStore = route.uses ? store.only(...route.uses.map((u) => u.name)) : store;
 
     app[method](route.path, async (c) => {
       if (route.auth) {
@@ -53,7 +62,7 @@ export function mountRoutes(
         query: new URL(c.req.url).searchParams,
         req: c.req.raw,
         platform,
-        store,
+        store: routeStore,
       });
 
       if (result instanceof Response) return result;

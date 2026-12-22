@@ -30,6 +30,11 @@ export type EntityDef = {
   };
   relations?: Record<string, RelationDef>;
   hooks?: Hooks;
+  /**
+   * Other entities the hooks work with. When set, `ctx.store` holds this entity
+   * and these only; when unset, hooks get every entity.
+   */
+  uses?: readonly { name: string }[];
 };
 
 /**
@@ -42,32 +47,32 @@ export type RelationDef =
   | { kind: "belongsTo"; target: string; fk: string }
   | { kind: "hasMany"; target: string; fk: string };
 
-export type HookCtx = {
+export type HookCtx<S = AnyStore> = {
   auth: Auth | null;
   /** True when the write came from a store call with `auth: "system"` (then `auth` is null). */
   system: boolean;
   platform: { db: unknown };
-  /** Read and write other entities without raw queries. Cast to `Store<DB>` for typed rows. */
-  store: AnyStore;
+  /** Read and write entities without raw queries. Typed in entity files (see `uses`). */
+  store: S;
 };
 
-export type Hooks = {
-  beforeCreate?: (row: Record<string, unknown>, ctx: HookCtx) =>
+export type Hooks<S = AnyStore> = {
+  beforeCreate?: (row: Record<string, unknown>, ctx: HookCtx<S>) =>
     | Record<string, unknown>
     | Promise<Record<string, unknown>>;
-  afterCreate?: (row: Record<string, unknown>, ctx: HookCtx) => void | Promise<void>;
+  afterCreate?: (row: Record<string, unknown>, ctx: HookCtx<S>) => void | Promise<void>;
   beforeUpdate?: (
     patch: Record<string, unknown>,
     prev: Record<string, unknown>,
-    ctx: HookCtx,
+    ctx: HookCtx<S>,
   ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   afterUpdate?: (
     row: Record<string, unknown>,
     prev: Record<string, unknown>,
-    ctx: HookCtx,
+    ctx: HookCtx<S>,
   ) => void | Promise<void>;
-  beforeDelete?: (row: Record<string, unknown>, ctx: HookCtx) => void | Promise<void>;
-  afterDelete?: (row: Record<string, unknown>, ctx: HookCtx) => void | Promise<void>;
+  beforeDelete?: (row: Record<string, unknown>, ctx: HookCtx<S>) => void | Promise<void>;
+  afterDelete?: (row: Record<string, unknown>, ctx: HookCtx<S>) => void | Promise<void>;
 };
 
 export type Cfg = {
@@ -86,15 +91,15 @@ export type Method = "GET" | "POST" | "PATCH" | "DELETE";
 /** Anything with a `.parse(unknown) => T` works — Zod, Valibot, hand-rolled. */
 export type Validator<T> = { parse: (input: unknown) => T };
 
-export type RouteCtx<B> = {
+export type RouteCtx<B, S = AnyStore> = {
   auth: Auth | null;
   body: B;
   params: Record<string, string>;
   query: URLSearchParams;
   req: Request;
   platform: PlatformLite;
-  /** The in-process store. Cast to `Store<DB>` for typed rows. */
-  store: AnyStore;
+  /** The in-process store. Typed, and limited to `uses`, when the route sets it. */
+  store: S;
 };
 
 /** Lightweight Platform reference for handlers — kept at type level only here. */
@@ -108,16 +113,18 @@ export type PlatformLite = {
   };
 };
 
-export type RouteDef<B = undefined> = {
+export type RouteDef<B = undefined, S = AnyStore> = {
   method: Method;
   path: string;
   auth?: RoutePolicy;
   body?: Validator<B>;
-  handler: (ctx: RouteCtx<B>) => Promise<unknown> | unknown;
+  /** Entities the handler works with. When set, `ctx.store` holds these only. */
+  uses?: readonly { name: string }[];
+  handler: (ctx: RouteCtx<B, S>) => Promise<unknown> | unknown;
 };
 
 /** Erased form for storage in the routes array. */
-export type RouteDefAny = RouteDef<any>;
+export type RouteDefAny = RouteDef<any, any>;
 
 // ── Type-level field → TS type mapping ────────────────────────────────────────
 type ResolveType<T> = T extends FieldType
