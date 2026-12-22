@@ -93,6 +93,14 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
     if (name === "only") throw new Error("'only' is a store method and cannot name an entity");
     stores[name] = entityStore(name, entity, cfg.entities, db, store);
   }
+  // Checked here as well as in `defineConfig`, so the single-object config
+  // fails at startup too, not later inside a hook.
+  for (const [name, entity] of Object.entries(cfg.entities)) {
+    for (const used of entity.uses ?? []) {
+      if (Object.hasOwn(stores, used.name)) continue;
+      throw new Error(`entity '${name}' uses '${used.name}', which is not an entity in this config`);
+    }
+  }
   return store as unknown as Store<DB>;
 }
 

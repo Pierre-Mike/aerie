@@ -108,7 +108,7 @@ export const cfg = defineConfig({
 export type DB = DbOf<typeof cfg>;        // row types, written once
 ```
 
-`defineConfig` throws at startup when two entities share a name, or when a relation or `uses` names an entity that is not in the list.
+`defineConfig` throws at startup when two entities share a name, or when a relation or `uses` names an entity that is not in the list. No entity can be named `only`, since that is a store method.
 
 A feature can take a store that holds its own tables and nothing else:
 
@@ -283,7 +283,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-122/122 tests green on Node, and the 27-test store suite passes on Bun. Working today:
+125/125 tests green on Node, and the 27-test store suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation
 - Relations — `belongsTo` (FK validation on write) + `hasMany` (`?include=` expansion on read)

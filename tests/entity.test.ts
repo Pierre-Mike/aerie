@@ -7,7 +7,7 @@ import { defineConfig, defineEntity, type DbOfList } from "../src/engine/entity.
 import { createStore, type Store } from "../src/engine/store.ts";
 import { buildApp } from "../src/engine/build.ts";
 import { defineRoute } from "../src/engine/route.ts";
-import type { Auth, DbOf } from "../src/engine/types.ts";
+import type { Auth, Cfg, DbOf } from "../src/engine/types.ts";
 import { users } from "../src/features/users/users.ts";
 import { posts } from "../src/features/posts/posts.ts";
 
@@ -78,6 +78,39 @@ describe("defineConfig startup errors", () => {
     expect(() => createStore(defineConfig({ jwt, entities: [only] }), seededPlatform())).toThrow(
       "'only' is a store method",
     );
+  });
+});
+
+describe("single-object config startup errors", () => {
+  const policies = { create: "public", read: "public", update: "public", delete: "public" } as const;
+  const single = (entities: Cfg["entities"]): Cfg => ({ jwt, entities });
+
+  it("an entity cannot be called 'only'", () => {
+    const cfg = single({ only: { fields: {}, policies } });
+    expect(() => createStore(cfg, seededPlatform())).toThrow("'only' is a store method");
+    expect(() => buildApp(cfg, seededPlatform())).toThrow("'only' is a store method");
+  });
+
+  it("a dangling `uses` fails when the store is built, not inside a hook", () => {
+    const cfg = single({ notes: { fields: {}, policies, uses: [{ name: "ghost" }] } });
+    expect(() => createStore(cfg, seededPlatform())).toThrow(
+      "entity 'notes' uses 'ghost', which is not an entity in this config",
+    );
+  });
+
+  it("`uses` may name an entity listed later", async () => {
+    const seen: string[][] = [];
+    const cfg = single({
+      posts: {
+        ...posts,
+        uses: [{ name: "users" }],
+        hooks: { beforeCreate: (row, ctx) => (seen.push(Object.keys(ctx.store)), row) },
+      },
+      users,
+    });
+    const res = await createStore<DB>(cfg, seededPlatform<DB>()).posts.create(newPost, system);
+    expect(res.ok).toBe(true);
+    expect(seen).toEqual([["posts", "users"]]);
   });
 });
 
