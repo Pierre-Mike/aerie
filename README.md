@@ -114,6 +114,8 @@ await store.posts.update(post.id, { title: "edited" }, { auth });
 await store.posts.delete(post.id, { auth: "system" });
 ```
 
+An included relation (`include` in the store, `?include=` on the routes) never shows more than a direct read of that entity would. The target's `read` policy applies to the same caller: a related row they may not read is `null` for `belongsTo` and left out of a `hasMany` list. A relation that points at a table with no entity in the config comes back empty for everyone but `"system"`.
+
 Every call says who is asking. Pass an `Auth` (or `null` for anonymous) and the entity's policies apply, exactly as on the routes. Pass `"system"` to skip policy checks from trusted code that enforces its own rules. Validation, relation checks and hooks always run. Expected failures come back as values; the store doesn't throw for them.
 
 If your rules live in your own functions, turn the generated routes off so no request can write around them:

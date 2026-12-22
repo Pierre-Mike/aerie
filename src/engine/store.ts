@@ -81,17 +81,30 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   const db = platform.db as unknown as DynDb;
   const store: Record<string, EntityStore<Row>> = {};
   for (const [name, entity] of Object.entries(cfg.entities)) {
-    store[name] = entityStore(name, entity, db, store);
+    store[name] = entityStore(name, entity, cfg.entities, db, store);
   }
   return store as unknown as Store<DB>;
 }
 
-function entityStore(name: string, entity: EntityDef, db: DynDb, store: AnyStore): EntityStore<Row> {
+function entityStore(
+  name: string,
+  entity: EntityDef,
+  entities: Cfg["entities"],
+  db: DynDb,
+  store: AnyStore,
+): EntityStore<Row> {
   const relations = entity.relations ?? {};
   const hooks = entity.hooks ?? {};
 
   const decide = (policy: Policy, auth: StoreAuth): Decision =>
     auth === "system" ? { effect: "allow" } : evaluate(policy, auth);
+
+  // A target that is not an entity has no direct read, so only "system" sees it.
+  const decideRead = (target: string, auth: StoreAuth): Decision => {
+    const policy = entities[target]?.policies.read;
+    if (policy) return decide(policy, auth);
+    return auth === "system" ? { effect: "allow" } : { effect: "deny", reason: "not an entity" };
+  };
 
   // Hooks see system calls as anonymous plus a flag, so `ctx.auth?.userId` keeps working.
   const hookCtx = (auth: StoreAuth): HookCtx => ({
@@ -119,22 +132,31 @@ function entityStore(name: string, entity: EntityDef, db: DynDb, store: AnyStore
     return null;
   }
 
-  async function expandIncludes(row: Row, includes: string[]): Promise<Row> {
+  /** Related rows are held to the target's read policy, for the same caller. */
+  async function expandIncludes(row: Row, includes: string[], auth: StoreAuth): Promise<Row> {
     if (includes.length === 0) return row;
     const result: Row = { ...row };
     for (const includeName of includes) {
       const rel = relations[includeName];
       if (!rel) continue;
+      const decision = decideRead(rel.target, auth);
+      const denied = decision.effect === "deny";
       if (rel.kind === "belongsTo") {
         const fkValue = row[rel.fk];
-        result[includeName] =
-          fkValue === undefined || fkValue === null ? null : ((await byId(rel.target, fkValue)) ?? null);
+        const related =
+          denied || fkValue === undefined || fkValue === null
+            ? undefined
+            : await byId(rel.target, fkValue);
+        result[includeName] = related && rowAllowed(decision, related) ? related : null;
       } else if (rel.kind === "hasMany") {
-        result[includeName] = await db
-          .selectFrom(rel.target)
-          .selectAll()
-          .where(rel.fk as never, "=", row.id as never)
-          .execute();
+        const related = denied
+          ? []
+          : await db
+              .selectFrom(rel.target)
+              .selectAll()
+              .where(rel.fk as never, "=", row.id as never)
+              .execute();
+        result[includeName] = related.filter((r) => rowAllowed(decision, r));
       }
     }
     return result;
@@ -160,13 +182,13 @@ function entityStore(name: string, entity: EntityDef, db: DynDb, store: AnyStore
       // future work: compile common rule shapes to SQL where-clauses.
       const filtered =
         decision.effect === "rule" ? rows.filter((r) => decision.predicate(r)) : rows;
-      return ok(await Promise.all(filtered.map((r) => expandIncludes(r, include))));
+      return ok(await Promise.all(filtered.map((r) => expandIncludes(r, include, auth))));
     },
 
     async get(id, { auth, include = [] }) {
       const found = await loadAllowed(entity.policies.read, id, auth);
       if (!found.ok) return found;
-      return ok(await expandIncludes(found.value, include));
+      return ok(await expandIncludes(found.value, include, auth));
     },
 
     async create(data, { auth }) {
