@@ -68,7 +68,10 @@ export function evaluate(policy: Policy, auth: Auth | null): Decision {
   return { effect: "deny", reason: "unknown policy shape" };
 }
 
-/** Apply a row-check decision to a fetched row. Used by GET/PATCH/DELETE. */
+/**
+ * Apply a row-check decision to a row: the fetched one for GET, PATCH and
+ * DELETE, and the one about to be written for POST and PATCH.
+ */
 export function rowAllowed(decision: Decision, row: Record<string, unknown>): boolean {
   if (decision.effect === "allow") return true;
   if (decision.effect === "deny") return false;

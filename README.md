@@ -294,6 +294,19 @@ A `read` rule of these shapes becomes part of the query, with every value bound 
 
 Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
 
+### Row rules on writes
+
+A `{ rule }` policy is checked against a row on every action, and a caller it refuses gets `forbidden` (403):
+
+| Policy | The rule must hold for |
+|---|---|
+| `read` | the stored row (`list` leaves other rows out) |
+| `create` | the row about to be written: after validation, defaults and `beforeCreate`, with a field left out read as `null` |
+| `update` | the stored row, and the row as it would be after the patch |
+| `delete` | the stored row |
+
+So `create: { rule: "row.authorId == auth.userId" }` lets a signed-in caller create rows for themselves only and refuses anonymous callers, and the same rule on `update` stops an author from handing a row to someone else. A change the rule forbids, such as moving a row to another owner, takes `"system"` auth. The row is not written when a rule refuses, and inside a transaction it counts as a failed write. On create the request body is read before the rule can be checked.
+
 ## Validation
 
 Every `create` and `update` is checked before anything is written, on the routes and in the store.
@@ -457,7 +470,7 @@ const { users } = await seed(store, { users: [{ name: "Al", email: "al@example.c
 await store.posts.list({ auth: testAuth({ userId: users[0]!.id }) });
 ```
 
-`testStore` uses `bun:sqlite` on Bun and better-sqlite3 on Node, and returns `{ store, platform }` (pass `platform` to `buildApp` to test routes). Its tables have no foreign keys or unique constraints. `seed` writes with `"system"` auth, returns the created rows and throws at the first bad one. Ids are generated.
+`testStore` uses `bun:sqlite` on Bun and better-sqlite3 on Node, and returns `{ store, platform }` (pass `platform` to `buildApp` to test routes). Its tables have no foreign keys or unique constraints, so a `conflict` cannot happen on them. `seed` writes with `"system"` auth, returns the created rows and throws at the first bad one. Ids are generated.
 
 It also mints tokens without any signing code:
 

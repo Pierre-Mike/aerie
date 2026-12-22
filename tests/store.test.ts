@@ -86,8 +86,11 @@ describe("store: CRUD with policies", () => {
     });
 
     const post = must(await store.posts.create(newPost(), { auth: alice }));
-    const updated = await store.posts.update(post.id, { authorId: "ghost" }, { auth: alice });
+    const updated = await store.posts.update(post.id, { authorId: "ghost" }, { auth: "system" });
     expect(updated.ok ? null : updated.error.kind).toBe("relation-not-found");
+    // The author may not hand the post to anyone else, whether they exist or not.
+    const given = await store.posts.update(post.id, { authorId: "ghost" }, { auth: alice });
+    expect(given.ok ? null : given.error.kind).toBe("forbidden");
   });
 
   it("a bad field is invalid, with the message", async () => {
