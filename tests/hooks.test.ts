@@ -43,8 +43,8 @@ describe("entity hooks", () => {
         },
       },
     };
-    const app = setupWith(cfg);
-    const t = await token({ sub: "alice", role: "user" });
+    const { app, alice } = await setupWith(cfg);
+    const t = await token({ sub: alice, role: "user" });
     const res = await app.request("/api/posts", {
       method: "POST",
       body: JSON.stringify({ title: "T", body: "B" }),
@@ -52,7 +52,7 @@ describe("entity hooks", () => {
     });
     expect(res.status).toBe(201);
     const post = (await res.json()) as { authorId: string; id: string };
-    expect(post.authorId).toBe("alice");
+    expect(post.authorId).toBe(alice);
     expect(events).toEqual([`created:${post.id}`]);
   });
 
@@ -83,13 +83,13 @@ describe("entity hooks", () => {
         },
       },
     };
-    const app = setupWith(cfg);
-    const t = await token({ sub: "alice", role: "user" });
+    const { app, alice } = await setupWith(cfg);
+    const t = await token({ sub: alice, role: "user" });
     const headers = { Authorization: `Bearer ${t}`, "Content-Type": "application/json" };
 
     const created = await app.request("/api/posts", {
       method: "POST",
-      body: JSON.stringify({ title: "hello", body: "B", authorId: "alice" }),
+      body: JSON.stringify({ title: "hello", body: "B", authorId: alice }),
       headers,
     });
     const post = (await created.json()) as { id: string };
@@ -126,13 +126,13 @@ describe("entity hooks", () => {
         },
       },
     };
-    const app = setupWith(cfg);
-    const userTok = await token({ sub: "u1", role: "user" });
+    const { app, alice } = await setupWith(cfg);
+    const userTok = await token({ sub: alice, role: "user" });
     const adminTok = await token({ sub: "a1", role: "admin" });
 
     const c = await app.request("/api/posts", {
       method: "POST",
-      body: JSON.stringify({ title: "doomed", body: "B", authorId: "u1" }),
+      body: JSON.stringify({ title: "doomed", body: "B", authorId: alice }),
       headers: { Authorization: `Bearer ${userTok}`, "Content-Type": "application/json" },
     });
     const post = (await c.json()) as { id: string };

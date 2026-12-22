@@ -56,27 +56,27 @@ describe("policy with arbitrary rule", () => {
   };
 
   it("LIST returns only the rows the rule allows", async () => {
-    const app = setupWith(cfg);
-    const aliceTok = await token({ sub: "alice", role: "user" });
-    const bobTok = await token({ sub: "bob", role: "user" });
+    const { app, alice, bob } = await setupWith(cfg);
+    const aliceTok = await token({ sub: alice, role: "user" });
+    const bobTok = await token({ sub: bob, role: "user" });
     const adminTok = await token({ sub: "admin1", role: "admin" });
 
     const headers = (t: string) => ({ Authorization: `Bearer ${t}`, "Content-Type": "application/json" });
 
     await app.request("/api/posts", {
       method: "POST",
-      body: JSON.stringify({ title: "alice-1", body: "x", authorId: "alice" }),
+      body: JSON.stringify({ title: "alice-1", body: "x", authorId: alice }),
       headers: headers(aliceTok),
     });
     await app.request("/api/posts", {
       method: "POST",
-      body: JSON.stringify({ title: "bob-1", body: "x", authorId: "bob" }),
+      body: JSON.stringify({ title: "bob-1", body: "x", authorId: bob }),
       headers: headers(bobTok),
     });
 
     const aliceList = await app.request("/api/posts", { headers: headers(aliceTok) });
     const aliceRows = ((await aliceList.json()) as { rows: { authorId: string }[] }).rows;
-    expect(aliceRows.map((r) => r.authorId)).toEqual(["alice"]);
+    expect(aliceRows.map((r) => r.authorId)).toEqual([alice]);
 
     const adminList = await app.request("/api/posts", { headers: headers(adminTok) });
     const { rows: adminRows } = (await adminList.json()) as { rows: unknown[] };
@@ -84,13 +84,13 @@ describe("policy with arbitrary rule", () => {
   });
 
   it("GET enforces rule on individual row", async () => {
-    const app = setupWith(cfg);
-    const aliceTok = await token({ sub: "alice", role: "user" });
-    const bobTok = await token({ sub: "bob", role: "user" });
+    const { app, alice, bob } = await setupWith(cfg);
+    const aliceTok = await token({ sub: alice, role: "user" });
+    const bobTok = await token({ sub: bob, role: "user" });
 
     const created = await app.request("/api/posts", {
       method: "POST",
-      body: JSON.stringify({ title: "private", body: "x", authorId: "alice" }),
+      body: JSON.stringify({ title: "private", body: "x", authorId: alice }),
       headers: { Authorization: `Bearer ${aliceTok}`, "Content-Type": "application/json" },
     });
     const post = (await created.json()) as { id: string };
