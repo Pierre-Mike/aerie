@@ -116,6 +116,21 @@ describe("store: CRUD with policies", () => {
     expect(del.ok ? null : del.error.kind).toBe("denied");
   });
 
+  it("input given as a function is only called once the caller is allowed", async () => {
+    let calls = 0;
+    const data = () => { calls++; return newPost(); };
+
+    expect((await store.posts.create(data, { auth: null })).ok).toBe(false);
+    expect((await store.posts.update("nope", data, { auth: alice })).ok).toBe(false);
+    expect(calls).toBe(0);
+
+    const post = must(await store.posts.create(data, { auth: alice }));
+    expect((await store.posts.update(post.id, data, { auth: bob })).ok).toBe(false);
+    expect(calls).toBe(1);
+    must(await store.posts.update(post.id, async () => ({ title: "lazy" }), { auth: alice }));
+    expect(must(await store.posts.get(post.id, { auth: null })).title).toBe("lazy");
+  });
+
   it("a row rule forbids other users' rows and allows the owner", async () => {
     const post = must(await store.posts.create(newPost(), { auth: alice }));
 

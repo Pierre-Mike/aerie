@@ -36,11 +36,22 @@ export type StoreError = { kind: StoreErrorKind; message: string };
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: StoreError };
 
+/**
+ * Input given as a value, or as a function the store calls only once the
+ * caller has passed the policy (and row) checks. Lets an adapter put off
+ * reading a request body until it is needed. If the function throws, the
+ * error passes through to the caller.
+ */
+export type Lazy<T> = T | (() => T | Promise<T>);
+
+const resolve = <T>(input: Lazy<T>): T | Promise<T> =>
+  typeof input === "function" ? (input as () => T | Promise<T>)() : input;
+
 export type EntityStore<R extends Record<string, unknown>> = {
-  create: (data: Omit<R, "id">, opts: StoreOpts) => Promise<Result<R>>;
+  create: (data: Lazy<Omit<R, "id">>, opts: StoreOpts) => Promise<Result<R>>;
   get: (id: string, opts: StoreReadOpts) => Promise<Result<R>>;
   list: (opts: StoreReadOpts) => Promise<Result<R[]>>;
-  update: (id: string, patch: Partial<Omit<R, "id">>, opts: StoreOpts) => Promise<Result<R>>;
+  update: (id: string, patch: Lazy<Partial<Omit<R, "id">>>, opts: StoreOpts) => Promise<Result<R>>;
   delete: (id: string, opts: StoreOpts) => Promise<Result<void>>;
 };
 
@@ -162,7 +173,7 @@ function entityStore(name: string, entity: EntityDef, db: DynDb, store: AnyStore
       const decision = decide(entity.policies.create, auth);
       if (decision.effect === "deny") return err("denied", decision.reason);
 
-      const validated = validate(entity, data);
+      const validated = validate(entity, await resolve(data));
       if (!validated.ok) return err("invalid", validated.error);
 
       let row: Row = { id: crypto.randomUUID(), ...validated.value };
@@ -180,7 +191,7 @@ function entityStore(name: string, entity: EntityDef, db: DynDb, store: AnyStore
       const existing = found.value;
 
       let filtered: Row = {};
-      for (const [k, v] of Object.entries(patch)) {
+      for (const [k, v] of Object.entries(await resolve(patch))) {
         if (k === "id") continue;
         if (k in entity.fields) filtered[k] = v;
       }

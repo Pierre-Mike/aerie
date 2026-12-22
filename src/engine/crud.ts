@@ -26,6 +26,34 @@ function parseIncludes(c: Ctx): string[] {
   return include.split(",").map((s) => s.trim()).filter(Boolean);
 }
 
+class BadBody extends Error {}
+
+// Handed to the store as a function, so the body is read only once the caller
+// is allowed: a denied caller still gets 403 and a missing row 404, whatever
+// they sent.
+const readBody = (c: Ctx) => async (): Promise<Row> => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    throw new BadBody("invalid JSON body");
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new BadBody("body must be a JSON object");
+  }
+  return body as Row;
+};
+
+/** Run a store call that reads the body; an unusable body becomes a 400. */
+async function withBody(c: Ctx, run: () => Promise<Response>): Promise<Response> {
+  try {
+    return await run();
+  } catch (e) {
+    if (e instanceof BadBody) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+}
+
 export function mountCrud(app: App, store: AnyStore): void {
   for (const [name, entity] of Object.entries(store)) {
     mountEntity(app, `/api/${name}`, entity);
@@ -49,18 +77,20 @@ function mountEntity(app: App, base: string, entity: EntityStore<Row>): void {
   });
 
   // CREATE
-  app.post(base, async (c) => {
-    const body = (await c.req.json()) as Row;
-    const res = await entity.create(body, { auth: c.get("auth") });
-    return res.ok ? c.json(res.value, 201) : fail(c, res.error);
-  });
+  app.post(base, (c) =>
+    withBody(c, async () => {
+      const res = await entity.create(readBody(c), { auth: c.get("auth") });
+      return res.ok ? c.json(res.value, 201) : fail(c, res.error);
+    }),
+  );
 
   // UPDATE
-  app.patch(`${base}/:id`, async (c) => {
-    const patch = (await c.req.json()) as Row;
-    const res = await entity.update(c.req.param("id"), patch, { auth: c.get("auth") });
-    return res.ok ? c.json(res.value) : fail(c, res.error);
-  });
+  app.patch(`${base}/:id`, (c) =>
+    withBody(c, async () => {
+      const res = await entity.update(c.req.param("id"), readBody(c), { auth: c.get("auth") });
+      return res.ok ? c.json(res.value) : fail(c, res.error);
+    }),
+  );
 
   // DELETE
   app.delete(`${base}/:id`, async (c) => {

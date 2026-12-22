@@ -8,6 +8,7 @@ export { createStore } from "./engine/store.ts";
 export type {
   AnyStore,
   EntityStore,
+  Lazy,
   Result,
   Store,
   StoreAuth,
