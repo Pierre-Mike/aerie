@@ -47,10 +47,23 @@ That's it. Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD ro
 
 ```bash
 bun install
-bun test                    # vitest, in-memory SQLite, no infra needed
+bun run test                # vitest on Node, in-memory better-sqlite3, no infra needed
+bun run test:bun            # store suite on Bun, in-memory bun:sqlite
 bun run migrate:local       # apply migrations to local D1
 bun run dev                 # wrangler dev → http://localhost:8787
 ```
+
+## Adapters
+
+An adapter builds the `Platform` (database and storage) the engine runs on.
+
+| Import | Runtime | Database |
+|---|---|---|
+| `aerie/adapters/cloudflare` | Cloudflare Workers | D1, optional R2 |
+| `aerie/adapters/node-sqlite` | Node | better-sqlite3, an optional peer dependency: install it yourself |
+| `aerie/adapters/bun-sqlite` | Bun | `bun:sqlite`, built in, no native build |
+
+`aerie/adapters/fs-storage` adds file or in-memory storage for the SQLite adapters.
 
 ## Custom routes
 
@@ -195,7 +208,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 - Storage — Platform.storage (R2 on CF, FS / memory on Node) + sample upload route
 - Typed client — `createClient<DB>()` derives shapes from the config
 - In-process store — `createStore<DB>()` runs the same engine without HTTP; CRUD routes optional via `buildApp(cfg, platform, { crud: false })`
-- D1 adapter (Workers) + better-sqlite3 adapter (tests / local Node)
+- D1 adapter (Workers), better-sqlite3 adapter (Node), bun:sqlite adapter (Bun)
 - Drizzle bridge — `fieldsFrom(table)` derives aerie fields from a Drizzle schema; migrations via `drizzle-kit`
 
 Not production-ready. Known gaps: computed fields (function-based read-only columns), OpenAPI export, multi-tenant patterns, soft-delete sugar, Postgres/MySQL platform adapters (Kysely supports them — just need wiring).

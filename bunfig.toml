@@ -1,0 +1,3 @@
+[test]
+# `bun test` runs only the bun:sqlite suite. The vitest files run under Node.
+root = "tests/bun"

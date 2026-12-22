@@ -1,0 +1,61 @@
+// Bun adapter using the built-in bun:sqlite: no native build. Runs on Bun only.
+//
+// The dialect is Kysely's own SqliteDialect (connection mutex, transactions,
+// introspection). It expects a better-sqlite3 shaped database, so all this file
+// adds is that shape over bun:sqlite.
+
+// Types only: the "bun:sqlite" declarations, without Bun's globals.
+/// <reference types="bun-types/sqlite" />
+import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { Kysely, SqliteDialect, type SqliteDatabase, type SqliteStatement } from "kysely";
+import type { Platform, Storage } from "../engine/platform.ts";
+import { memoryStorage } from "./fs-storage.ts";
+
+export function bunSqlitePlatform<DB>(
+  file: string | ":memory:" = ":memory:",
+  storage: Storage = memoryStorage(),
+): {
+  platform: Platform<DB>;
+  raw: Database;
+} {
+  const raw = new Database(file);
+  raw.run("PRAGMA journal_mode = WAL");
+  raw.run("PRAGMA foreign_keys = ON");
+  const db = new Kysely<DB>({ dialect: new SqliteDialect({ database: kyselyDatabase(raw) }) });
+  return { platform: { db, storage }, raw };
+}
+
+/** Kysely prepares once per query and then calls exactly one of all/run/iterate. */
+function kyselyDatabase(raw: Database): SqliteDatabase {
+  return {
+    close: () => raw.close(),
+    prepare(sql): SqliteStatement {
+      const stmt = raw.prepare(sql);
+      return {
+        // Statements that return rows (select, pragma, returning) have columns.
+        reader: stmt.columnNames.length > 0,
+        all(params) {
+          try {
+            return stmt.all(...(params as SQLQueryBindings[]));
+          } finally {
+            stmt.finalize();
+          }
+        },
+        run(params) {
+          try {
+            return stmt.run(...(params as SQLQueryBindings[]));
+          } finally {
+            stmt.finalize();
+          }
+        },
+        *iterate(params) {
+          try {
+            yield* stmt.iterate(...(params as SQLQueryBindings[]));
+          } finally {
+            stmt.finalize();
+          }
+        },
+      };
+    },
+  };
+}
