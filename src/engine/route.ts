@@ -3,6 +3,7 @@
 
 import type { Hono } from "hono";
 import type { PlatformLite, RouteDef, RouteDefAny, Vars } from "./types.ts";
+import type { AnyStore } from "./store.ts";
 import { evaluate } from "./policy.ts";
 
 type App = Hono<{ Variables: Vars }>;
@@ -16,6 +17,7 @@ export function mountRoutes(
   app: App,
   routes: readonly RouteDefAny[],
   platform: PlatformLite,
+  store: AnyStore,
 ): void {
   for (const route of routes) {
     const method = route.method.toLowerCase() as "get" | "post" | "patch" | "delete";
@@ -51,6 +53,7 @@ export function mountRoutes(
         query: new URL(c.req.url).searchParams,
         req: c.req.raw,
         platform,
+        store,
       });
 
       if (result instanceof Response) return result;

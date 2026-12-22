@@ -6,18 +6,26 @@ import type { Platform } from "./platform.ts";
 import { authMiddleware } from "./auth.ts";
 import { mountCrud } from "./crud.ts";
 import { mountRoutes } from "./route.ts";
+import { createStore } from "./store.ts";
 
 export type App = Hono<{ Variables: Vars }>;
 
-export function buildApp<DB>(cfg: Cfg, platform: Platform<DB>): App {
+export type BuildOpts = {
+  /**
+   * Mount the generated `/api/<entity>` routes. Default true. Turn off when
+   * the app keeps its rules in its own functions and reaches entities through
+   * the store, so no request can write around them.
+   */
+  crud?: boolean;
+};
+
+export function buildApp<DB>(cfg: Cfg, platform: Platform<DB>, opts: BuildOpts = {}): App {
   const app = new Hono<{ Variables: Vars }>();
+  const store = createStore<DB>(cfg, platform);
   app.use("*", authMiddleware(cfg));
-  mountCrud(app, cfg, platform.db);
+  if (opts.crud ?? true) mountCrud(app, store);
   if (cfg.routes) {
-    mountRoutes(app, cfg.routes, {
-      db: platform.db,
-      storage: platform.storage,
-    });
+    mountRoutes(app, cfg.routes, { db: platform.db, storage: platform.storage }, store);
   }
   app.get("/", (c) =>
     c.json({

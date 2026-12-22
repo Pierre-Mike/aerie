@@ -13,6 +13,10 @@
       "types": "./src/client.ts",
       "default": "./src/client.ts"
     },
+    "./store": {
+      "types": "./src/engine/store.ts",
+      "default": "./src/engine/store.ts"
+    },
     "./drizzle": {
       "types": "./src/engine/drizzle.ts",
       "default": "./src/engine/drizzle.ts"

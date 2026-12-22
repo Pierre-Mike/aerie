@@ -4,6 +4,20 @@ import { buildApp } from "./engine/build.ts";
 import { cloudflarePlatform } from "./adapters/cloudflare.ts";
 import { buildConfig, type DB } from "./config.ts";
 
+export { createStore } from "./engine/store.ts";
+export type {
+  AnyStore,
+  EntityStore,
+  Lazy,
+  Result,
+  Store,
+  StoreAuth,
+  StoreError,
+  StoreErrorKind,
+  StoreOpts,
+  StoreReadOpts,
+} from "./engine/store.ts";
+
 export interface Env {
   DB: D1Database;
   JWT_SECRET: string;
