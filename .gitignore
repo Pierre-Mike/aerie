@@ -6,3 +6,4 @@ dist
 .DS_Store
 .test.db
 worker-configuration.d.ts
+.llms-examples-*/

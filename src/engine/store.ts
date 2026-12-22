@@ -45,7 +45,7 @@ export type StoreListOpts<R> = StoreReadOpts & ListQuery<R>;
 
 export type StoreErrorKind =
   | "denied" // the policy rejects this caller outright
-  | "forbidden" // a row rule rejects this caller for this row
+  | "forbidden" // a row rule rejects this caller for this row, stored or about to be written
   | "not-found"
   | "invalid" // field validation failed
   | "relation-not-found" // a belongsTo FK points at nothing
@@ -58,9 +58,11 @@ export type Result<T, E = StoreError> = { ok: true; value: T } | { ok: false; er
 
 /**
  * Input given as a value, or as a function the store calls only once the
- * caller has passed the policy (and row) checks. Lets an adapter put off
- * reading a request body until it is needed. If the function throws, the
- * error passes through to the caller.
+ * caller has passed the policy and, on update, the rule for the stored row.
+ * Lets an adapter put off reading a request body until it is needed. A row
+ * rule on the new values (create, and update after the patch) can only be
+ * checked once the input is read. If the function throws, the error passes
+ * through to the caller.
  */
 export type Lazy<T> = T | (() => T | Promise<T>);
 
@@ -377,11 +379,26 @@ function entityStore(
     return ok(row);
   }
 
+  /**
+   * Whether a row about to be written passes a row rule. A field left out is
+   * read back as null, so the rule sees it as null: otherwise a missing owner
+   * would equal the missing user id of an anonymous caller.
+   */
+  function writeAllowed(policy: Policy, auth: StoreAuth, row: Row): boolean {
+    const decision = decide(policy, auth);
+    if (decision.effect !== "rule") return decision.effect === "allow";
+    const stored = { ...row };
+    for (const field of Object.keys(entity.fields)) stored[field] ??= null;
+    return decision.predicate(stored);
+  }
+
   const writes: Writes = {
     async create(values, auth) {
       let row: Row = { id: crypto.randomUUID(), ...values };
       if (entity.timestamps) row.createdAt = row.updatedAt = new Date().toISOString();
       if (hooks.beforeCreate) row = await hooks.beforeCreate(row, hookCtx(auth));
+      // A create rule is about the row that will be written, hook changes included.
+      if (!writeAllowed(entity.policies.create, auth, row)) return FORBIDDEN;
       const fkErr = await validateBelongsTo(row);
       if (fkErr) return err("relation-not-found", fkErr);
       const failed = await write(db.insertInto(name).values(encode(row) as never));
@@ -401,6 +418,9 @@ function entityStore(
       if (hooks.beforeUpdate) filtered = await hooks.beforeUpdate(filtered, existing, hookCtx(auth));
       // Nothing left to write: hand back the row as it is.
       if (Object.keys(filtered).length === 0) return ok(existing);
+      // The update rule held for the row as it was; it must hold for the row as
+      // it will be, or a caller could hand a row to someone else.
+      if (!writeAllowed(entity.policies.update, auth, { ...existing, ...filtered })) return FORBIDDEN;
 
       const fkErr = await validateBelongsTo(filtered);
       if (fkErr) return err("relation-not-found", fkErr);

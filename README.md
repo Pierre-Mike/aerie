@@ -32,6 +32,8 @@ export default {
 
 That's it. Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD routes, row-level filters, and end-to-end TS types — all derived from this file.
 
+Writing an app with a coding agent? Give it [`llms.txt`](./llms.txt): the whole library on one page, shipped in the package.
+
 ## Why
 
 80% of apps are auth + CRUD. Building it should be one file.
@@ -88,7 +90,7 @@ To work on aerie itself:
 ```bash
 bun install
 bun run test                # vitest on Node, in-memory better-sqlite3, no infra needed
-bun run test:bun            # store, validation and list suites on Bun, in-memory bun:sqlite
+bun run test:bun            # store, validation, list and test kit suites on Bun, in-memory bun:sqlite
 bun run migrate:local       # apply migrations to local D1
 bun run dev                 # the sample Worker in samples/worker → http://localhost:8787
 bun run build               # JavaScript and declarations in dist/
@@ -292,6 +294,19 @@ A `read` rule of these shapes becomes part of the query, with every value bound 
 
 Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
 
+### Row rules on writes
+
+A `{ rule }` policy is checked against a row on every action, and a caller it refuses gets `forbidden` (403):
+
+| Policy | The rule must hold for |
+|---|---|
+| `read` | the stored row (`list` leaves other rows out) |
+| `create` | the row about to be written: after validation, defaults and `beforeCreate`, with a field left out read as `null` |
+| `update` | the stored row, and the row as it would be after the patch |
+| `delete` | the stored row |
+
+So `create: { rule: "row.authorId == auth.userId" }` lets a signed-in caller create rows for themselves only and refuses anonymous callers, and the same rule on `update` stops an author from handing a row to someone else. A change the rule forbids, such as moving a row to another owner, takes `"system"` auth. The row is not written when a rule refuses, and inside a transaction it counts as a failed write. On create the request body is read before the rule can be checked.
+
 ## Validation
 
 Every `create` and `update` is checked before anything is written, on the routes and in the store.
@@ -443,7 +458,21 @@ else res.error.kind; // "missing" | "malformed" | "expired" | "bad-signature" | 
 
 Set `issuer` and `audience` in `cfg.jwt` to require a matching `iss` and `aud`. Problems with the token come back as values; other failures, such as an unreachable JWKS URL, throw. The routes use the same check and treat every failure as an anonymous caller.
 
-In tests, mint tokens without any signing code:
+## Test your app
+
+`aerie/testing` needs no migration file and no SQL:
+
+```ts
+import { seed, testAuth, testStore } from "aerie/testing";
+
+const { store } = await testStore(cfg);       // tables made from cfg, in memory
+const { users } = await seed(store, { users: [{ name: "Al", email: "al@example.com" }] });
+await store.posts.list({ auth: testAuth({ userId: users[0]!.id }) });
+```
+
+`testStore` uses `bun:sqlite` on Bun and better-sqlite3 on Node, and returns `{ store, platform }` (pass `platform` to `buildApp` to test routes). Its tables have no foreign keys or unique constraints, so a `conflict` cannot happen on them. `seed` writes with `"system"` auth, returns the created rows and throws at the first bad one. Ids are generated.
+
+It also mints tokens without any signing code:
 
 ```ts
 import { testToken, testAuth } from "aerie/testing";
@@ -488,7 +517,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-223/223 tests green on Node, and the 126-test store, validation, list and transaction suite passes on Bun. Working today:
+252/252 tests green on Node, and the 134-test store, validation, list, transaction and test kit suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL
@@ -499,6 +528,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 - JWT verify — HS256 shared secret or remote JWKS (Clerk / Auth0 / Better-Auth)
 - Storage — Platform.storage (R2 on CF, FS / memory on Node) + sample upload route
 - Typed client — `createClient<DB>()` derives shapes from the config
+- Test kit — `testStore` and `seed` in `aerie/testing`; a one-page reference in `llms.txt`
 - In-process store — `createStore<DB>()` runs the same engine without HTTP; CRUD routes optional via `buildApp(cfg, platform, { crud: false })`
 - D1 adapter (Workers), better-sqlite3 adapter (Node), bun:sqlite adapter (Bun)
 - Drizzle bridge — `fieldsFrom(table)` derives aerie fields from a Drizzle schema; migrations via `drizzle-kit`

@@ -31,7 +31,9 @@ describe("relations", () => {
     expect(res.status).toBe(201);
   });
 
-  it("rejects update that swaps FK to a nonexistent target", async () => {
+  // The update rule (row.authorId == auth.userId) fails for the row after the
+  // patch, before the target is looked up. The store test covers the lookup.
+  it("rejects update that swaps FK to another author", async () => {
     const t = await token({ sub: "alice", role: "user" });
     const create = await app.request("/api/posts", {
       method: "POST",
@@ -45,7 +47,7 @@ describe("relations", () => {
       body: JSON.stringify({ authorId: "ghost" }),
       headers: bearer(t),
     });
-    expect(update.status).toBe(400);
+    expect(update.status).toBe(403);
   });
 
   it("?include=author expands belongsTo on GET", async () => {

@@ -6,8 +6,11 @@ import { buildApp } from "../src/engine/build.ts";
 import { nodeSqlitePlatform } from "../src/adapters/node-sqlite.ts";
 import type { Cfg } from "../src/engine/types.ts";
 import type { Platform } from "../src/engine/platform.ts";
+import type { Store } from "../src/engine/store.ts";
 import { buildConfig, type DB } from "../samples/worker/config.ts";
-import { testToken } from "../src/testing.ts";
+import { seed, testStore, testToken } from "../src/testing.ts";
+
+type User = { id: string; name: string; email: string };
 
 export const SECRET = "test-secret-32-bytes-minimum-padding-xx";
 
@@ -43,7 +46,14 @@ export function setup(): ReturnType<typeof buildApp> {
   return buildApp(buildConfig(SECRET), seededPlatform<DB>());
 }
 
-/** Build with a custom config (still seeds users for FK consistency). */
-export function setupWith(cfg: Cfg): ReturnType<typeof buildApp> {
-  return buildApp(cfg, seededPlatform(Boolean(cfg.entities.users)));
+/**
+ * Build an app for a custom config that has a `users` entity: tables made from
+ * the config, and two users. Row ids are generated, so use the returned ones.
+ */
+export async function setupWith<C extends Cfg>(cfg: C) {
+  const { store, platform } = await testStore(cfg);
+  const { users } = await seed(store as unknown as Store<{ users: User }>, {
+    users: ["alice", "bob"].map((name) => ({ name, email: `${name}@example.com` })),
+  });
+  return { app: buildApp(cfg, platform), alice: users[0]!.id, bob: users[1]!.id };
 }

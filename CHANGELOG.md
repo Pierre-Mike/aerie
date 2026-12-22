@@ -13,6 +13,13 @@
 - `store.transaction(async (tx) => ...)` on the SQLite adapters: every write in the block lands or none does. Each single `create`, `update` and `delete` is atomic with its hooks. On D1 `transaction` rejects with `TransactionError`.
 - A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
 - CI: type check, tests on Node and on Bun, and a check that installs the packed tarball.
+- `llms.txt`, a one-page reference for coding agents, shipped in the package. A test keeps its export and error-kind lists equal to the code and runs its examples.
+- `testStore` and `seed` in `aerie/testing`: a store on an in-memory database with tables made from the config.
+
+### Fixed
+
+- A `{ rule }` policy on `create` was never checked, so any caller, anonymous included, could create rows. The rule is now checked against the row about to be written, and a caller it refuses gets `forbidden` (403).
+- A `{ rule }` policy on `update` was checked against the stored row only, so an owner could hand a row to someone else. It must now also hold for the row after the patch. An update that changes a field the rule reads to a value the rule refuses now fails with `forbidden`; use `"system"` auth for such a change.
 
 ### Changed
 
