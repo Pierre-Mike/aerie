@@ -9,9 +9,12 @@
 //                                       // ^ typed body, typed return
 
 import type { InputOf } from "./engine/types.ts";
+import type { ListQuery, Page } from "./engine/list-options.ts";
+
+export type { Filter, ListQuery, OrderBy, Page, Where } from "./engine/list-options.ts";
 
 export type EntityClient<R extends Record<string, unknown>> = {
-  list: (opts?: { include?: string[] }) => Promise<R[]>;
+  list: (opts?: ListQuery<R> & { include?: string[] }) => Promise<Page<R>>;
   get: (id: string, opts?: { include?: string[] }) => Promise<R | null>;
   create: (body: InputOf<R>) => Promise<R>;
   update: (id: string, patch: Partial<InputOf<R>>) => Promise<R>;
@@ -57,6 +60,30 @@ export type ClientOpts = {
   fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 };
 
+/** Write the list options as the query parameters the routes read. */
+function addListParams(params: URLSearchParams, query: ListQuery<Record<string, unknown>>): void {
+  const { where = {}, orderBy, limit, cursor } = query;
+  for (const [field, filter] of Object.entries(where)) addFilter(params, `where[${field}]`, filter);
+  if (orderBy !== undefined) params.set("orderBy", orderBy);
+  if (limit !== undefined) params.set("limit", String(limit));
+  if (cursor !== undefined && cursor !== null) params.set("cursor", cursor);
+}
+
+function addFilter(params: URLSearchParams, key: string, filter: unknown): void {
+  if (filter === undefined) return;
+  if (filter === null) return params.set(`${key}[null]`, "true");
+  if (typeof filter !== "object") return params.set(key, String(filter));
+  for (const [op, value] of Object.entries(filter)) {
+    if (value === undefined) continue;
+    const values: unknown[] = Array.isArray(value) ? value : [value];
+    // As text, null would be read as the string "null".
+    if (values.includes(null)) throw new TypeError(`${key}[${op}] cannot take null`);
+    // No parameters at all would mean no filter, so an empty list has its own.
+    if (values.length === 0) params.set(`${key}[none]`, "true");
+    for (const item of values) params.append(`${key}[${op}]`, String(item));
+  }
+}
+
 export function createClient<DB>(baseUrl: string, opts: ClientOpts = {}): Client<DB> {
   type FetchFn = NonNullable<ClientOpts["fetch"]>;
   const f: FetchFn = opts.fetch ?? ((u, i) => fetch(u as RequestInfo, i));
@@ -74,10 +101,12 @@ export function createClient<DB>(baseUrl: string, opts: ClientOpts = {}): Client
 
   function entity(name: string): EntityClient<Record<string, unknown>> {
     return {
-      list: async (q) => {
-        const res = await f(urlFor(name, "", q), { headers: headers() });
+      list: async (q = {}) => {
+        const url = new URL(urlFor(name, "", q));
+        addListParams(url.searchParams, q);
+        const res = await f(url.toString(), { headers: headers() });
         if (!res.ok) throw await failure(`list ${name}`, res);
-        return (await res.json()) as Record<string, unknown>[];
+        return (await res.json()) as Page<Record<string, unknown>>;
       },
       get: async (id, q) => {
         const res = await f(urlFor(name, `/${id}`, q), { headers: headers() });

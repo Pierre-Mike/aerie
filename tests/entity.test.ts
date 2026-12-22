@@ -165,7 +165,7 @@ describe("typed stores in hooks and routes", () => {
           seen.push(Object.keys(ctx.store));
           const author = await ctx.store.users.get("alice", system);
           const own = await ctx.store.notes.list(system);
-          if (own.ok) holds<Equal<(typeof own.value)[number]["text"], string>>();
+          if (own.ok) holds<Equal<(typeof own.value.rows)[number]["text"], string>>();
           // @ts-expect-error: posts is not in `uses`
           ctx.store.posts;
           return { ...row, text: author.ok ? author.value.name : "?" };
@@ -208,7 +208,7 @@ describe("typed stores in hooks and routes", () => {
       path: "/count",
       handler: async ({ store }) => {
         const res = await (store as Store<DB>).users.list(system);
-        return { entities: Object.keys(store), users: res.ok ? res.value.length : 0 };
+        return { entities: Object.keys(store), users: res.ok ? res.value.rows.length : 0 };
       },
     });
     const config = defineConfig({ jwt, entities: [users, posts], routes: [count] });

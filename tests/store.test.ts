@@ -43,7 +43,7 @@ describe("store: CRUD with policies", () => {
   it("list returns every readable row", async () => {
     await store.posts.create({ ...newPost(), title: "A" }, { auth: alice });
     await store.posts.create({ ...newPost("bob"), title: "B" }, { auth: bob });
-    const rows = must(await store.posts.list({ auth: null }));
+    const { rows } = must(await store.posts.list({ auth: null }));
     expect(rows.map((r) => r.title).sort()).toEqual(["A", "B"]);
   });
 
@@ -71,7 +71,7 @@ describe("store: CRUD with policies", () => {
     const one = must(await store.posts.get(post.id, { auth: null, include: ["author"] }));
     expect(one).toMatchObject({ id: post.id, author: { id: "alice", name: "alice" } });
 
-    const all = must(await store.posts.list({ auth: null, include: ["author"] }));
+    const all = must(await store.posts.list({ auth: null, include: ["author"] })).rows;
     expect(all[0]).toMatchObject({ author: { id: "alice" } });
 
     const user = must(await store.users.get("alice", { auth: null, include: ["posts"] }));
@@ -170,9 +170,9 @@ describe("store: row rule on read", () => {
     const mine = must(await store.posts.create({ title: "A", body: "x", authorId: "alice" }, { auth: alice }));
     const theirs = must(await store.posts.create({ title: "B", body: "x", authorId: "bob" }, { auth: bob }));
 
-    expect(must(await store.posts.list({ auth: alice })).map((r) => r.id)).toEqual([mine.id]);
-    expect(must(await store.posts.list({ auth: null }))).toEqual([]);
-    expect(must(await store.posts.list({ auth: "system" }))).toHaveLength(2);
+    expect(must(await store.posts.list({ auth: alice })).rows.map((r) => r.id)).toEqual([mine.id]);
+    expect(must(await store.posts.list({ auth: null }))).toEqual({ rows: [], nextCursor: null });
+    expect(must(await store.posts.list({ auth: "system" })).rows).toHaveLength(2);
 
     const res = await store.posts.get(theirs.id, { auth: alice });
     expect(res.ok ? null : res.error.kind).toBe("forbidden");
@@ -292,7 +292,7 @@ describe("app with CRUD routes off", () => {
 
     const res = await app.request("/publish", { method: "POST", headers: bearer(t) });
     expect(res.status).toBe(200);
-    const titles = must(await store.posts.list({ auth: null })).map((r) => r.title).sort();
+    const titles = must(await store.posts.list({ auth: null })).rows.map((r) => r.title).sort();
     expect(titles).toEqual(["from a route", "hi"]);
   });
 

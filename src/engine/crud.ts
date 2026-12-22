@@ -3,8 +3,9 @@
 // (policies, validation, hooks, queries) lives in store.ts.
 
 import type { Context, Hono } from "hono";
-import type { Vars } from "./types.ts";
+import type { Cfg, EntityDef, Vars } from "./types.ts";
 import type { AnyStore, EntityStore, StoreError } from "./store.ts";
+import { parseListQuery } from "./http-query.ts";
 
 type App = Hono<{ Variables: Vars }>;
 type Ctx = Context<{ Variables: Vars }>;
@@ -56,16 +57,17 @@ async function withBody(c: Ctx, run: () => Promise<Response>): Promise<Response>
   }
 }
 
-export function mountCrud(app: App, store: AnyStore): void {
+export function mountCrud(app: App, store: AnyStore, entities: Cfg["entities"]): void {
   for (const [name, entity] of Object.entries(store)) {
-    mountEntity(app, `/api/${name}`, entity);
+    mountEntity(app, `/api/${name}`, entity, entities[name]!);
   }
 }
 
-function mountEntity(app: App, base: string, entity: EntityStore<Row>): void {
-  // LIST
+function mountEntity(app: App, base: string, entity: EntityStore<Row>, def: EntityDef): void {
+  // LIST: `{ rows, nextCursor }`. Query parameters are described in http-query.ts.
   app.get(base, async (c) => {
-    const res = await entity.list({ auth: c.get("auth"), include: parseIncludes(c) });
+    const query = parseListQuery(new URL(c.req.url).searchParams, def);
+    const res = await entity.list({ ...query, auth: c.get("auth"), include: parseIncludes(c) });
     return res.ok ? c.json(res.value) : fail(c, res.error);
   });
 

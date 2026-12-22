@@ -73,7 +73,7 @@ describe("posts entity", () => {
       // LIST — public
       const list = await app.request("/api/posts");
       expect(list.status).toBe(200);
-      const rows = (await list.json()) as unknown[];
+      const { rows } = (await list.json()) as { rows: unknown[] };
       expect(rows).toHaveLength(1);
 
       // GET by id — public

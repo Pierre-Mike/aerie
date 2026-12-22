@@ -55,7 +55,7 @@ describe("policy with arbitrary rule", () => {
     },
   };
 
-  it("LIST filters rows post-fetch by predicate", async () => {
+  it("LIST returns only the rows the rule allows", async () => {
     const app = setupWith(cfg);
     const aliceTok = await token({ sub: "alice", role: "user" });
     const bobTok = await token({ sub: "bob", role: "user" });
@@ -75,11 +75,11 @@ describe("policy with arbitrary rule", () => {
     });
 
     const aliceList = await app.request("/api/posts", { headers: headers(aliceTok) });
-    const aliceRows = (await aliceList.json()) as { authorId: string }[];
+    const aliceRows = ((await aliceList.json()) as { rows: { authorId: string }[] }).rows;
     expect(aliceRows.map((r) => r.authorId)).toEqual(["alice"]);
 
     const adminList = await app.request("/api/posts", { headers: headers(adminTok) });
-    const adminRows = (await adminList.json()) as unknown[];
+    const { rows: adminRows } = (await adminList.json()) as { rows: unknown[] };
     expect(adminRows).toHaveLength(2);
   });
 

@@ -15,6 +15,13 @@ import type { Platform } from "./platform.ts";
 import { evaluate, rowAllowed, type Decision } from "./policy.ts";
 import { validate, type FieldProblem } from "./validate.ts";
 import { notNullFailure, uniqueConflict } from "./conflict.ts";
+import { columnsOf } from "./columns.ts";
+import { parseList, type ListQuery, type Page } from "./list-options.ts";
+import { fetchPage } from "./list.ts";
+import { compileRule, type SqlFilter } from "./rule-sql.ts";
+import { expandIncludes } from "./include.ts";
+
+export type { Filter, ListQuery, OrderBy, Page, Where } from "./list-options.ts";
 
 /**
  * Who is calling. An `Auth` or `null` (anonymous) is checked against the
@@ -25,6 +32,7 @@ export type StoreAuth = Auth | null | "system";
 
 export type StoreOpts = { auth: StoreAuth };
 export type StoreReadOpts = StoreOpts & { include?: string[] };
+export type StoreListOpts<R> = StoreReadOpts & ListQuery<R>;
 
 export type StoreErrorKind =
   | "denied" // the policy rejects this caller outright
@@ -53,7 +61,8 @@ const resolve = <T>(input: Lazy<T>): T | Promise<T> =>
 export type EntityStore<R extends Record<string, unknown>> = {
   create: (data: Lazy<InputOf<R>>, opts: StoreOpts) => Promise<Result<R>>;
   get: (id: string, opts: StoreReadOpts) => Promise<Result<R>>;
-  list: (opts: StoreReadOpts) => Promise<Result<R[]>>;
+  /** One page of the rows the caller may read, and the cursor for the next. */
+  list: (opts: StoreListOpts<R>) => Promise<Result<Page<R>>>;
   update: (id: string, patch: Lazy<Partial<InputOf<R>>>, opts: StoreOpts) => Promise<Result<R>>;
   delete: (id: string, opts: StoreOpts) => Promise<Result<void>>;
 };
@@ -222,35 +231,20 @@ function entityStore(
   }
 
   /** Related rows are held to the target's read policy, for the same caller. */
-  async function expandIncludes(row: Row, includes: string[], auth: StoreAuth): Promise<Row> {
-    if (includes.length === 0) return row;
-    const result: Row = { ...row };
-    for (const includeName of includes) {
-      const rel = relations[includeName];
-      if (!rel) continue;
-      const decision = decideRead(rel.target, auth);
-      const denied = decision.effect === "deny";
-      if (rel.kind === "belongsTo") {
-        const fkValue = row[rel.fk];
-        const related =
-          denied || fkValue === undefined || fkValue === null
-            ? undefined
-            : await byId(rel.target, fkValue);
-        result[includeName] = related && rowAllowed(decision, related) ? related : null;
-      } else if (rel.kind === "hasMany") {
-        const related = denied
-          ? []
-          : await db
-              .selectFrom(rel.target)
-              .selectAll()
-              .where(rel.fk as never, "=", row.id as never)
-              .execute();
-        result[includeName] = related
-          .map((r) => decode(rel.target, r))
-          .filter((r) => rowAllowed(decision, r));
-      }
-    }
-    return result;
+  const include = (rows: Row[], names: string[], auth: StoreAuth) =>
+    expandIncludes(
+      { db, relations, decode, decideRead: (target) => decideRead(target, auth) },
+      rows,
+      names,
+    );
+
+  const columns = columnsOf(entity);
+
+  /** The read rule as SQL, when there is a rule and it can be compiled. */
+  function sqlRule(auth: StoreAuth): SqlFilter | null {
+    const policy = entity.policies.read;
+    if (auth === "system" || typeof policy !== "object" || !("rule" in policy)) return null;
+    return compileRule(policy.rule, { auth: auth ?? {} }, columns);
   }
 
   /** Shared by get/update/delete: policy, fetch, then the row rule. */
@@ -264,22 +258,30 @@ function entityStore(
   }
 
   return {
-    async list({ auth, include = [] }) {
+    async list({ auth, include: names = [], ...query }) {
       const decision = decide(entity.policies.read, auth);
       if (decision.effect === "deny") return err("denied", decision.reason);
+      const parsed = parseList(columns, query);
+      if (!parsed.ok) return err("invalid", parsed.message, parsed.fields);
 
-      const rows = (await db.selectFrom(name).selectAll().execute()).map((r) => decode(name, r));
-      // Rule decisions filter post-fetch for now. Acceptable for the slice;
-      // future work: compile common rule shapes to SQL where-clauses.
-      const filtered =
-        decision.effect === "rule" ? rows.filter((r) => decision.predicate(r)) : rows;
-      return ok(await Promise.all(filtered.map((r) => expandIncludes(r, include, auth))));
+      const rule = sqlRule(auth);
+      const source = {
+        db,
+        table: name,
+        rule,
+        allowed: (row: Row) => rowAllowed(decision, row),
+        scans: decision.effect === "rule" && !rule,
+        decode: (row: Row) => decode(name, row),
+      };
+      const page = await fetchPage(source, parsed.value);
+      return ok({ ...page, rows: await include(page.rows, names, auth) });
     },
 
-    async get(id, { auth, include = [] }) {
+    async get(id, { auth, include: names = [] }) {
       const found = await loadAllowed(entity.policies.read, id, auth);
       if (!found.ok) return found;
-      return ok(await expandIncludes(found.value, include, auth));
+      const [row] = await include([found.value], names, auth);
+      return ok(row!);
     },
 
     async create(data, { auth }) {
