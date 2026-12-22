@@ -1,6 +1,6 @@
-// Tells a unique-constraint failure apart from other driver errors. All three
-// SQLite drivers (better-sqlite3, bun:sqlite, D1) carry SQLite's own text;
-// the first two also set an error code.
+// Tells unique-constraint and NOT NULL failures apart from other driver errors.
+// All three SQLite drivers (better-sqlite3, bun:sqlite, D1) carry SQLite's own
+// text; the first two also set an error code.
 
 import type { FieldProblem } from "./validate.ts";
 
@@ -25,4 +25,19 @@ export function uniqueConflict(error: unknown): Conflict | null {
     message: names.length ? `already taken: ${names.join(", ")}` : "unique value already taken",
     fields: names.map((name) => ({ name, problem: "already taken" })),
   };
+}
+
+const NOT_NULL_TEXT = /NOT NULL constraint failed: ([^:]+)/;
+
+/**
+ * The column a failed write left null, or `null` for any other error. Reached
+ * when the config lets a value through that the table does not: a `null` for a
+ * `required: false` field whose column is NOT NULL, or a hook dropping a value.
+ */
+export function notNullFailure(error: unknown): Conflict | null {
+  if (!(error instanceof Error)) return null;
+  const column = NOT_NULL_TEXT.exec(error.message)?.[1];
+  if (column === undefined) return null;
+  const name = column.trim().split(".").pop()!;
+  return { message: `field ${name} must not be null`, fields: [{ name, problem: "must not be null" }] };
 }

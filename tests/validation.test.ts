@@ -12,7 +12,7 @@ import { createStore } from "../src/engine/store.ts";
 import { buildApp } from "../src/engine/build.ts";
 import { fieldsFrom } from "../src/engine/drizzle.ts";
 import { uniqueConflict } from "../src/engine/conflict.ts";
-import { createClient } from "../src/client.ts";
+import { ClientError, createClient } from "../src/client.ts";
 import type { Cfg, DbOf, InputOf } from "../src/engine/types.ts";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -210,6 +210,188 @@ describe("timestamps", () => {
     const next = must(await store.items.update(row.id, { qty: 3, createdAt: "1999-01-01" } as never, system));
     expect(next.createdAt).toBe(row.createdAt);
     expect(next.updatedAt > row.updatedAt).toBe(true);
+  });
+});
+
+describe("bool fields", () => {
+  const lists = defineEntity("lists", {
+    fields: { name: "string", archived: { type: "bool", default: false } },
+    policies,
+    relations: { tasks: { kind: "hasMany", target: "tasks", fk: "listId" } },
+  });
+  const tasks = defineEntity("tasks", {
+    fields: {
+      listId: "string",
+      done: "bool",
+      starred: { type: "bool", required: false },
+    },
+    policies: { ...policies, read: { rule: "row.done == false" } },
+    relations: { list: { kind: "belongsTo", target: "lists", fk: "listId" } },
+  });
+  const boolCfg = defineConfig({ jwt, entities: [lists, tasks] });
+  type Bools = DbOf<typeof boolCfg>;
+
+  async function openBools() {
+    const platform = seededPlatform<Bools>(false);
+    await sql`CREATE TABLE lists (id TEXT PRIMARY KEY, name TEXT NOT NULL, archived INTEGER NOT NULL)`.execute(
+      platform.db,
+    );
+    await sql`CREATE TABLE tasks (
+      id TEXT PRIMARY KEY, listId TEXT NOT NULL REFERENCES lists(id), done INTEGER NOT NULL, starred INTEGER
+    )`.execute(platform.db);
+    return { platform, store: createStore<Bools>(boolCfg, platform) };
+  }
+
+  it("are stored as 1 or 0 and read back as true or false, on every path", async () => {
+    const { platform, store } = await openBools();
+    const list = must(await store.lists.create({ name: "home" }, system));
+    expect(list.archived).toBe(false); // the default
+    const task = must(await store.tasks.create({ listId: list.id, done: false, starred: true }, system));
+    expect(task).toMatchObject({ done: false, starred: true });
+
+    const stored = await sql<{ done: unknown; starred: unknown }>`SELECT done, starred FROM tasks`.execute(
+      platform.db,
+    );
+    expect(stored.rows).toEqual([{ done: 0, starred: 1 }]);
+
+    expect(must(await store.tasks.get(task.id, system))).toMatchObject({ done: false, starred: true });
+    expect(must(await store.tasks.list(system))[0]).toMatchObject({ done: false, starred: true });
+    const withTasks = must(await store.lists.get(list.id, { ...system, include: ["tasks"] }));
+    expect(withTasks).toMatchObject({ archived: false, tasks: [{ done: false, starred: true }] });
+    const withList = must(await store.tasks.get(task.id, { ...system, include: ["list"] }));
+    expect(withList).toMatchObject({ list: { archived: false } });
+
+    const cleared = must(await store.tasks.update(task.id, { done: true, starred: null }, system));
+    expect(cleared).toMatchObject({ done: true, starred: null });
+    expect(must(await store.lists.update(list.id, { archived: true }, system)).archived).toBe(true);
+  });
+
+  it("a policy rule can compare a bool field to true or false", async () => {
+    const { store } = await openBools();
+    const list = must(await store.lists.create({ name: "home" }, system));
+    const open = must(await store.tasks.create({ listId: list.id, done: false }, system));
+    const done = must(await store.tasks.create({ listId: list.id, done: true }, system));
+    const anyone = { auth: null };
+
+    expect(must(await store.tasks.list(anyone)).map((t) => t.id)).toEqual([open.id]);
+    expect((await store.tasks.get(done.id, anyone)).ok).toBe(false);
+    const included = must(await store.lists.get(list.id, { ...anyone, include: ["tasks"] }));
+    expect((included as unknown as { tasks: { id: string }[] }).tasks.map((t) => t.id)).toEqual([open.id]);
+  });
+
+  it("still rejects 1 and 0 from a caller", async () => {
+    const { store } = await openBools();
+    const res = await store.lists.create({ name: "x", archived: 1 } as never, system);
+    expect(problems(res)).toEqual(["invalid", [{ name: "archived", problem: "expected bool, got number" }]]);
+  });
+});
+
+describe("what the table refuses", () => {
+  // `level` is optional in the config (the database has a default for it), but
+  // the column is NOT NULL. `owner` is a column the config does not know.
+  const gauges = defineEntity("gauges", {
+    fields: { name: "string", level: { type: "int", required: false } },
+    policies,
+  });
+  const gaugeCfg = defineConfig({ jwt, entities: [gauges] });
+  type Gauges = DbOf<typeof gaugeCfg>;
+
+  async function gaugePlatform(owner = "") {
+    const platform = seededPlatform<Gauges>(false);
+    await sql`CREATE TABLE gauges (id TEXT PRIMARY KEY, name TEXT NOT NULL, level INTEGER NOT NULL DEFAULT 4 ${sql.raw(owner)})`.execute(
+      platform.db,
+    );
+    return platform;
+  }
+  const levelNull = [{ name: "level", problem: "must not be null" }];
+
+  it("null for a NOT NULL column is invalid and names the field, on create and update", async () => {
+    const store = createStore<Gauges>(gaugeCfg, await gaugePlatform());
+    const row = must(await store.gauges.create({ name: "a" }, system));
+    expect(must(await store.gauges.get(row.id, system)).level).toBe(4);
+
+    const created = await store.gauges.create({ name: "b", level: null }, system);
+    expect(created).toEqual({
+      ok: false,
+      error: { kind: "invalid", message: "field level must not be null", fields: levelNull },
+    });
+    expect(problems(await store.gauges.update(row.id, { level: null }, system))).toEqual(["invalid", levelNull]);
+    expect(must(await store.gauges.list(system))).toHaveLength(1);
+  });
+
+  it("is a 400 over HTTP, with no SQL in the body", async () => {
+    const app = buildApp(gaugeCfg, await gaugePlatform());
+    const res = await app.request("/api/gauges", {
+      method: "POST",
+      headers: bearer(await token({ sub: "alice" })),
+      body: JSON.stringify({ name: "b", level: null }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "field level must not be null", fields: levelNull });
+  });
+
+  it("a NOT NULL column that is not a field still throws", async () => {
+    const store = createStore<Gauges>(gaugeCfg, await gaugePlatform(", owner TEXT NOT NULL"));
+    await expect(store.gauges.create({ name: "a" }, system)).rejects.toThrow("NOT NULL constraint failed");
+  });
+
+  it("a driver error reaches an HTTP client as a bare 500", async () => {
+    const app = buildApp(gaugeCfg, seededPlatform<Gauges>(false)); // no table
+    const res = await app.request("/api/gauges", {
+      method: "POST",
+      headers: bearer(await token({ sub: "alice" })),
+      body: JSON.stringify({ name: "a" }),
+    });
+    expect(res.status).toBe(500);
+    expect(await res.text()).not.toMatch(/gauges|table|sql/i);
+  });
+});
+
+describe("odd input", () => {
+  it("a body that is not an object is invalid", async () => {
+    const store = await open();
+    for (const body of [null, "x", [item]]) {
+      const res = await store.items.create(body as never, system);
+      expect(res).toEqual({
+        ok: false,
+        error: { kind: "invalid", message: "expected an object of fields", fields: [] },
+      });
+    }
+  });
+
+  it("int rejects fractions and numbers too large to hold exactly", async () => {
+    const store = await open();
+    for (const qty of [1.5, 2 ** 53, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = await store.items.create({ ...item, qty }, system);
+      expect(problems(res)).toEqual(["invalid", [{ name: "qty", problem: "expected int, got number" }]]);
+    }
+  });
+});
+
+describe("typed client", () => {
+  it("throws a ClientError carrying the status, the message and `fields`", async () => {
+    const app = buildApp(cfg, await platformWithItems());
+    const c = createClient<DB>("http://localhost", {
+      token: await token({ sub: "alice" }),
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) =>
+        app.request(String(input), init)) as typeof fetch,
+    });
+    await c.items.create(item);
+
+    const taken = await c.items.create(item).catch((e: unknown) => e);
+    expect(taken).toBeInstanceOf(ClientError);
+    expect(taken).toMatchObject({
+      status: 409,
+      error: "already taken: sku",
+      fields: [{ name: "sku", problem: "already taken" }],
+      message: "create items failed: 409 already taken: sku",
+    });
+
+    const bad = await c.items.create({ sku: "b", qty: "x" } as never).catch((e: unknown) => e);
+    expect(bad).toMatchObject({
+      status: 400,
+      fields: [{ name: "qty", problem: "expected int, got string" }],
+    });
   });
 });
 

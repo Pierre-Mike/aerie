@@ -210,14 +210,15 @@ timestamps: true,
 | Type | Accepts |
 |---|---|
 | `string`, `file` | a string (`file` holds a storage key) |
-| `int` | an integer |
-| `bool` | `true` or `false` |
+| `int` | a whole number that a JavaScript number holds exactly |
+| `bool` | `true` or `false`. Stored as `1` or `0` (an `INTEGER` column) and read back as `true` or `false` on every adapter |
 | `datetime` | an ISO 8601 string: `2024-05-01`, `2024-05-01T10:30:00Z`, `2024-05-01T10:30+02:00` |
 
 - `create` requires every field that has neither `required: false` nor a `default`, and applies defaults.
 - `update` checks the fields in the patch with the same type rules and does not require the others.
 - `null` is accepted only on `required: false` fields. Those columns must be nullable in the table, and their row type is `T | null` and may be absent.
 - Fields that are not in the config are dropped.
+- Values a hook sets are written as they are, without these checks. Hooks are your own code.
 - `timestamps: true` fills `createdAt` and `updatedAt` with ISO 8601 strings. Your table must have both columns (`TEXT`). Values sent by a caller are ignored.
 
 A failed check names every bad field:
@@ -233,6 +234,8 @@ A failed check names every bad field:
 }
 ```
 
+A `null` that the config allows but a `NOT NULL` column refuses is `invalid` too: `{ name: "level", problem: "must not be null" }`.
+
 A write that breaks a unique constraint comes back as `conflict`, with the column names when SQLite reports them: `{ kind: "conflict", message: "already taken: email", fields: [{ name: "email", problem: "already taken" }] }`.
 
 On the routes the body is `{ error: message, fields }`:
@@ -243,6 +246,20 @@ On the routes the body is `{ error: message, fields }`:
 | `denied`, `forbidden` | 403 |
 | `not-found` | 404 |
 | `conflict` | 409 |
+
+The typed client throws a `ClientError` for these, with `status`, `error` (the message) and `fields`:
+
+```ts
+import { ClientError } from "aerie/client";
+
+try {
+  await c.users.create({ name: "Al", email: "taken@example.com" });
+} catch (e) {
+  if (e instanceof ClientError && e.status === 409) e.fields; // [{ name: "email", problem: "already taken" }]
+}
+```
+
+Any other database error is thrown by the store, and a route answers 500 without the driver's message.
 
 `fieldsFrom(table)` carries `notNull` and defaults over from Drizzle. A nullable column is `required: false`. A column with an SQL default is left to the database, so the row returned by `create` does not include it. `$defaultFn` runs only in Drizzle's own inserts, so such a column stays required when it is `notNull`.
 
@@ -337,7 +354,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-150/150 tests green on Node, and the 53-test store and validation suite passes on Bun. Working today:
+160/160 tests green on Node, and the 63-test store and validation suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Relations — `belongsTo` (FK validation on write) + `hasMany` (`?include=` expansion on read)

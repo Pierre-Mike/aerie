@@ -22,6 +22,10 @@ export function validate(
   body: Record<string, unknown>,
   mode: "create" | "update" = "create",
 ): Validated {
+  // Typed callers cannot get here; untyped ones (a hook, plain JavaScript) can.
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, message: "expected an object of fields", fields: [] };
+  }
   const value: Record<string, unknown> = {};
   const fields: FieldProblem[] = [];
   let message = "";
@@ -65,7 +69,8 @@ function checkType(type: FieldType, value: unknown): boolean {
     case "datetime":
       return typeof value === "string" && isIsoDateTime(value);
     case "int":
-      return typeof value === "number" && Number.isInteger(value);
+      // Past this range a number loses precision, and SQLite stores it as a float.
+      return typeof value === "number" && Number.isSafeInteger(value);
     case "bool":
       return typeof value === "boolean";
     default:
