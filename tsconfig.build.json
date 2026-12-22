@@ -1,0 +1,13 @@
+{
+  // Emits the published JavaScript and type declarations to dist/.
+  // Sources import with ".ts" extensions; the emitted JavaScript uses ".js".
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist",
+    "declaration": true,
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["src/**/*"]
+}
