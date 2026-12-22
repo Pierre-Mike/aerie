@@ -1,0 +1,20 @@
+# Changelog
+
+## Unreleased
+
+### Added
+
+- In-process store: `createStore` runs the entities without HTTP, and `buildApp(cfg, platform, { crud: false })` turns the generated routes off.
+- `createVerifier` in `aerie/auth` to check a token, and `testToken` and `testAuth` in `aerie/testing`.
+- `bun:sqlite` adapter (`aerie/adapters/bun-sqlite`).
+- Entity files: `defineEntity`, `defineConfig`, and stores scoped with `only()` or a route's `uses`.
+- Every write is validated, with per-field errors, defaults and timestamps. Unique and not-null failures come back as `conflict` and `invalid`.
+- `list` takes `where`, `orderBy`, `limit` and `cursor`, on the store, the routes and the typed client.
+- A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
+- CI: type check, tests on Node and on Bun, and a check that installs the packed tarball.
+
+### Changed
+
+- An included relation follows the target's `read` policy.
+- The package root exports library code only. The Cloudflare Workers entry, the sample config, routes, entity files, `wrangler.jsonc` and migration moved to `samples/worker/`.
+- `drizzle-orm` and `kysely-d1` are no longer installed with aerie. They and `better-sqlite3` are optional peer dependencies: add the ones your imports need.
