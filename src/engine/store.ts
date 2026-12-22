@@ -10,10 +10,11 @@
 //   else res.error.kind;        // "denied" | "forbidden" | "not-found" | ...
 
 import type { Kysely } from "kysely";
-import type { Auth, Cfg, EntityDef, HookCtx, Policy } from "./types.ts";
+import type { Auth, Cfg, EntityDef, HookCtx, InputOf, Policy } from "./types.ts";
 import type { Platform } from "./platform.ts";
 import { evaluate, rowAllowed, type Decision } from "./policy.ts";
-import { validate } from "./validate.ts";
+import { validate, type FieldProblem } from "./validate.ts";
+import { notNullFailure, uniqueConflict } from "./conflict.ts";
 
 /**
  * Who is calling. An `Auth` or `null` (anonymous) is checked against the
@@ -30,9 +31,11 @@ export type StoreErrorKind =
   | "forbidden" // a row rule rejects this caller for this row
   | "not-found"
   | "invalid" // field validation failed
-  | "relation-not-found"; // a belongsTo FK points at nothing
+  | "relation-not-found" // a belongsTo FK points at nothing
+  | "conflict"; // a unique constraint rejects the write
 
-export type StoreError = { kind: StoreErrorKind; message: string };
+/** `fields` names each bad field; set on "invalid" and "conflict". */
+export type StoreError = { kind: StoreErrorKind; message: string; fields?: FieldProblem[] };
 
 export type Result<T, E = StoreError> = { ok: true; value: T } | { ok: false; error: E };
 
@@ -48,10 +51,10 @@ const resolve = <T>(input: Lazy<T>): T | Promise<T> =>
   typeof input === "function" ? (input as () => T | Promise<T>)() : input;
 
 export type EntityStore<R extends Record<string, unknown>> = {
-  create: (data: Lazy<Omit<R, "id">>, opts: StoreOpts) => Promise<Result<R>>;
+  create: (data: Lazy<InputOf<R>>, opts: StoreOpts) => Promise<Result<R>>;
   get: (id: string, opts: StoreReadOpts) => Promise<Result<R>>;
   list: (opts: StoreReadOpts) => Promise<Result<R[]>>;
-  update: (id: string, patch: Lazy<Partial<Omit<R, "id">>>, opts: StoreOpts) => Promise<Result<R>>;
+  update: (id: string, patch: Lazy<Partial<InputOf<R>>>, opts: StoreOpts) => Promise<Result<R>>;
   delete: (id: string, opts: StoreOpts) => Promise<Result<void>>;
 };
 
@@ -76,9 +79,9 @@ export interface AnyStore {
 type DynDb = Kysely<Record<string, Row>>;
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
-const err = (kind: StoreErrorKind, message: string): Result<never> => ({
+const err = (kind: StoreErrorKind, message: string, fields?: FieldProblem[]): Result<never> => ({
   ok: false,
-  error: { kind, message },
+  error: { kind, message, ...(fields && { fields }) },
 });
 const NOT_FOUND = err("not-found", "not found");
 const FORBIDDEN = err("forbidden", "forbidden");
@@ -89,9 +92,10 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   const db = platform.db as unknown as DynDb;
   const stores: Record<string, EntityStore<Row>> = {};
   const store = withOnly(stores);
+  const codecs = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, boolCodec(e)]));
   for (const [name, entity] of Object.entries(cfg.entities)) {
     if (name === "only") throw new Error("'only' is a store method and cannot name an entity");
-    stores[name] = entityStore(name, entity, cfg.entities, db, store);
+    stores[name] = entityStore(name, entity, cfg.entities, db, store, codecs);
   }
   // Checked here as well as in `defineConfig`, so the single-object config
   // fails at startup too, not later inside a hook.
@@ -117,15 +121,41 @@ function withOnly(stores: Record<string, EntityStore<Row>>): AnyStore {
   return Object.defineProperty(stores, "only", { value: only }) as unknown as AnyStore;
 }
 
+type Codec = { encode: (row: Row) => Row; decode: (row: Row) => Row };
+
+/**
+ * SQLite has no boolean type, and not every driver binds `true` and `false`.
+ * `bool` fields are written as 1 or 0 and read back as `true` or `false`.
+ */
+function boolCodec(entity: EntityDef): Codec {
+  const names = Object.entries(entity.fields)
+    .filter(([, def]) => (typeof def === "string" ? def : def.type) === "bool")
+    .map(([name]) => name);
+  const map = (row: Row, convert: (value: unknown) => unknown): Row => {
+    if (names.length === 0) return row;
+    const out = { ...row };
+    for (const name of names) if (Object.hasOwn(out, name)) out[name] = convert(out[name]);
+    return out;
+  };
+  return {
+    encode: (row) => map(row, (v) => (typeof v === "boolean" ? Number(v) : v)),
+    decode: (row) => map(row, (v) => (v === 1 ? true : v === 0 ? false : v)),
+  };
+}
+
 function entityStore(
   name: string,
   entity: EntityDef,
   entities: Cfg["entities"],
   db: DynDb,
   store: AnyStore,
+  codecs: Map<string, Codec>,
 ): EntityStore<Row> {
   const relations = entity.relations ?? {};
   const hooks = entity.hooks ?? {};
+  const { encode } = codecs.get(name)!;
+  // Rows of a table that is not an entity come back as the driver gives them.
+  const decode = (table: string, row: Row): Row => codecs.get(table)?.decode(row) ?? row;
 
   const decide = (policy: Policy, auth: StoreAuth): Decision =>
     auth === "system" ? { effect: "allow" } : evaluate(policy, auth);
@@ -146,8 +176,14 @@ function entityStore(
     store: entity.uses ? store.only(name, ...entity.uses.map((u) => u.name)) : store,
   });
 
-  const byId = (table: string, id: unknown) =>
-    db.selectFrom(table).selectAll().where("id" as never, "=", id as never).executeTakeFirst();
+  const byId = async (table: string, id: unknown): Promise<Row | undefined> => {
+    const row = await db
+      .selectFrom(table)
+      .selectAll()
+      .where("id" as never, "=", id as never)
+      .executeTakeFirst();
+    return row && decode(table, row);
+  };
 
   async function validateBelongsTo(row: Row): Promise<string | null> {
     for (const rel of Object.values(relations)) {
@@ -162,6 +198,27 @@ function entityStore(
       if (!target) return `${rel.target} with id '${String(fkValue)}' not found`;
     }
     return null;
+  }
+
+  /**
+   * Run an insert or update. A unique-constraint failure comes back as
+   * "conflict" and a NOT NULL failure on a field as "invalid"; anything else
+   * is thrown.
+   */
+  async function write(query: { execute: () => Promise<unknown> }): Promise<Result<never> | null> {
+    try {
+      await query.execute();
+      return null;
+    } catch (error) {
+      const conflict = uniqueConflict(error);
+      if (conflict) return err("conflict", conflict.message, conflict.fields);
+      // Only for a field the caller can send; any other column is a setup fault.
+      const empty = notNullFailure(error);
+      if (empty?.fields.every((f) => Object.hasOwn(entity.fields, f.name))) {
+        return err("invalid", empty.message, empty.fields);
+      }
+      throw error;
+    }
   }
 
   /** Related rows are held to the target's read policy, for the same caller. */
@@ -188,7 +245,9 @@ function entityStore(
               .selectAll()
               .where(rel.fk as never, "=", row.id as never)
               .execute();
-        result[includeName] = related.filter((r) => rowAllowed(decision, r));
+        result[includeName] = related
+          .map((r) => decode(rel.target, r))
+          .filter((r) => rowAllowed(decision, r));
       }
     }
     return result;
@@ -209,7 +268,7 @@ function entityStore(
       const decision = decide(entity.policies.read, auth);
       if (decision.effect === "deny") return err("denied", decision.reason);
 
-      const rows = await db.selectFrom(name).selectAll().execute();
+      const rows = (await db.selectFrom(name).selectAll().execute()).map((r) => decode(name, r));
       // Rule decisions filter post-fetch for now. Acceptable for the slice;
       // future work: compile common rule shapes to SQL where-clauses.
       const filtered =
@@ -228,13 +287,15 @@ function entityStore(
       if (decision.effect === "deny") return err("denied", decision.reason);
 
       const validated = validate(entity, await resolve(data));
-      if (!validated.ok) return err("invalid", validated.error);
+      if (!validated.ok) return err("invalid", validated.message, validated.fields);
 
       let row: Row = { id: crypto.randomUUID(), ...validated.value };
+      if (entity.timestamps) row.createdAt = row.updatedAt = new Date().toISOString();
       if (hooks.beforeCreate) row = await hooks.beforeCreate(row, hookCtx(auth));
       const fkErr = await validateBelongsTo(row);
       if (fkErr) return err("relation-not-found", fkErr);
-      await db.insertInto(name).values(row as never).execute();
+      const failed = await write(db.insertInto(name).values(encode(row) as never));
+      if (failed) return failed;
       if (hooks.afterCreate) await hooks.afterCreate(row, hookCtx(auth));
       return ok(row);
     },
@@ -244,22 +305,21 @@ function entityStore(
       if (!found.ok) return found;
       const existing = found.value;
 
-      let filtered: Row = {};
-      for (const [k, v] of Object.entries(await resolve(patch))) {
-        if (k === "id") continue;
-        if (k in entity.fields) filtered[k] = v;
-      }
+      const validated = validate(entity, await resolve(patch), "update");
+      if (!validated.ok) return err("invalid", validated.message, validated.fields);
+      let filtered: Row = validated.value;
+      delete filtered.id;
       if (hooks.beforeUpdate) filtered = await hooks.beforeUpdate(filtered, existing, hookCtx(auth));
       // Nothing left to write: hand back the row as it is.
       if (Object.keys(filtered).length === 0) return ok(existing);
 
       const fkErr = await validateBelongsTo(filtered);
       if (fkErr) return err("relation-not-found", fkErr);
-      await db
-        .updateTable(name)
-        .set(filtered as never)
-        .where("id" as never, "=", id as never)
-        .execute();
+      if (entity.timestamps) filtered = { ...filtered, updatedAt: new Date().toISOString() };
+      const failed = await write(
+        db.updateTable(name).set(encode(filtered) as never).where("id" as never, "=", id as never),
+      );
+      if (failed) return failed;
       const updated = await byId(name, id);
       // Gone between the write and the re-read (a concurrent delete).
       if (!updated) return NOT_FOUND;

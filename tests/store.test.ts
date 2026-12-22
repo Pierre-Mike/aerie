@@ -94,7 +94,14 @@ describe("store: CRUD with policies", () => {
     const missing = await store.posts.create({ title: "T" } as never, { auth: alice });
     expect(missing).toEqual({
       ok: false,
-      error: { kind: "invalid", message: "missing field: body" },
+      error: {
+        kind: "invalid",
+        message: "missing field: body",
+        fields: [
+          { name: "body", problem: "missing" },
+          { name: "authorId", problem: "missing" },
+        ],
+      },
     });
 
     const wrong = await store.posts.create({ ...newPost(), title: 7 } as never, { auth: alice });

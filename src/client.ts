@@ -8,13 +8,44 @@
 //   const post = await c.posts.create({ title: "hi", body: "x", authorId: "alice" });
 //                                       // ^ typed body, typed return
 
+import type { InputOf } from "./engine/types.ts";
+
 export type EntityClient<R extends Record<string, unknown>> = {
   list: (opts?: { include?: string[] }) => Promise<R[]>;
   get: (id: string, opts?: { include?: string[] }) => Promise<R | null>;
-  create: (body: Omit<R, "id">) => Promise<R>;
-  update: (id: string, patch: Partial<Omit<R, "id">>) => Promise<R>;
+  create: (body: InputOf<R>) => Promise<R>;
+  update: (id: string, patch: Partial<InputOf<R>>) => Promise<R>;
   delete: (id: string) => Promise<void>;
 };
+
+/**
+ * Thrown for any response that is not a success. `status` is the HTTP status,
+ * `error` the server's message, and `fields` names each bad field on a 400
+ * (invalid) or 409 (conflict).
+ */
+export class ClientError extends Error {
+  constructor(
+    what: string,
+    readonly status: number,
+    readonly error?: string,
+    readonly fields?: { name: string; problem: string }[],
+  ) {
+    super(`${what} failed: ${status}${error ? ` ${error}` : ""}`);
+    this.name = "ClientError";
+  }
+}
+
+/** Build the error for a failed response; a body that is not ours leaves it bare. */
+async function failure(what: string, res: Response): Promise<ClientError> {
+  const body: unknown = await res.json().catch(() => null);
+  const { error, fields } = (body ?? {}) as { error?: unknown; fields?: unknown };
+  return new ClientError(
+    what,
+    res.status,
+    typeof error === "string" ? error : undefined,
+    Array.isArray(fields) ? fields : undefined,
+  );
+}
 
 export type Client<DB> = {
   [K in keyof DB & string]: DB[K] extends Record<string, unknown> ? EntityClient<DB[K]> : never;
@@ -45,13 +76,13 @@ export function createClient<DB>(baseUrl: string, opts: ClientOpts = {}): Client
     return {
       list: async (q) => {
         const res = await f(urlFor(name, "", q), { headers: headers() });
-        if (!res.ok) throw new Error(`list ${name} failed: ${res.status}`);
+        if (!res.ok) throw await failure(`list ${name}`, res);
         return (await res.json()) as Record<string, unknown>[];
       },
       get: async (id, q) => {
         const res = await f(urlFor(name, `/${id}`, q), { headers: headers() });
         if (res.status === 404) return null;
-        if (!res.ok) throw new Error(`get ${name}/${id} failed: ${res.status}`);
+        if (!res.ok) throw await failure(`get ${name}/${id}`, res);
         return (await res.json()) as Record<string, unknown>;
       },
       create: async (body) => {
@@ -60,7 +91,7 @@ export function createClient<DB>(baseUrl: string, opts: ClientOpts = {}): Client
           headers: headers(),
           body: JSON.stringify(body),
         });
-        if (!res.ok) throw new Error(`create ${name} failed: ${res.status}`);
+        if (!res.ok) throw await failure(`create ${name}`, res);
         return (await res.json()) as Record<string, unknown>;
       },
       update: async (id, patch) => {
@@ -69,7 +100,7 @@ export function createClient<DB>(baseUrl: string, opts: ClientOpts = {}): Client
           headers: headers(),
           body: JSON.stringify(patch),
         });
-        if (!res.ok) throw new Error(`update ${name}/${id} failed: ${res.status}`);
+        if (!res.ok) throw await failure(`update ${name}/${id}`, res);
         return (await res.json()) as Record<string, unknown>;
       },
       delete: async (id) => {
@@ -77,7 +108,7 @@ export function createClient<DB>(baseUrl: string, opts: ClientOpts = {}): Client
           method: "DELETE",
           headers: headers(),
         });
-        if (!res.ok) throw new Error(`delete ${name}/${id} failed: ${res.status}`);
+        if (!res.ok) throw await failure(`delete ${name}/${id}`, res);
       },
     };
   }
