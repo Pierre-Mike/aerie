@@ -48,7 +48,7 @@ That's it. Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD ro
 ```bash
 bun install
 bun run test                # vitest on Node, in-memory better-sqlite3, no infra needed
-bun run test:bun            # store suite on Bun, in-memory bun:sqlite
+bun run test:bun            # store, validation and list suites on Bun, in-memory bun:sqlite
 bun run migrate:local       # apply migrations to local D1
 bun run dev                 # wrangler dev → http://localhost:8787
 ```
@@ -131,7 +131,7 @@ export const myOrders = defineRoute({
   uses: [orders],
   handler: async ({ auth, store }) => {
     const res = await store.orders.list({ auth });       // typed, orders only
-    return res.ok ? res.value : [];
+    return res.ok ? res.value.rows : [];
   },
 });
 ```
@@ -185,12 +185,60 @@ const c = createClient<DB>("https://api.example.com", { token: clerkJwt });
 
 const post = await c.posts.create({ title: "hi", body: "x", authorId: "alice" });
 //    ^? typed return — { id, title, body, authorId }
-const list = await c.posts.list();
+const { rows, nextCursor } = await c.posts.list({ where: { authorId: "alice" }, limit: 20 });
 const expanded = await c.posts.get(post.id, { include: ["author"] });
 await c.posts.update(post.id, { title: "edited" });
 ```
 
 Types derive from your config. No codegen, no separate schema.
+
+## Listing
+
+`list` returns one page: `{ rows, nextCursor }`. No raw queries are needed for "my orders, newest first, 20 at a time":
+
+```ts
+const res = await store.orders.list({
+  auth,
+  where: { status: "paid", total: { gte: 100 }, buyerId: { in: ["alice", "bob"] } },
+  orderBy: "-createdAt",
+  limit: 20,
+  cursor,                    // nothing or null for the first page
+  include: ["buyer"],
+});
+if (res.ok) {
+  res.value.rows;            // typed rows
+  res.value.nextCursor;      // pass it back as `cursor`; null on the last page
+}
+```
+
+| Option | Meaning |
+|---|---|
+| `where` | A value means equality; `{ in: [...] }`, `gt`, `gte`, `lt`, `lte` otherwise. All conditions are joined with AND. `null` finds unset optional fields. Bools take equality and `in`. An empty `in` matches nothing; a condition that is `undefined` is left out |
+| `orderBy` | One field, `"title"` ascending or `"-title"` descending, with `id` as tie-breaker. Default `"id"` |
+| `limit` | Default 50, at most 200. Anything else is `invalid` |
+| `cursor` | The `nextCursor` of the page before, with the same `orderBy`. Anything else is `invalid` |
+
+The fields you can filter and sort on are the entity's `fields`, `id`, and with `timestamps: true` `createdAt` and `updatedAt`. An unknown field or a value of the wrong type is `invalid`, with `fields` naming it. `datetime` fields compare as text, so keep them in one format and zone. Paging continues after the last row's sort value and id, not by offset, so rows added or removed between pages do not shift it.
+
+On the routes the same options are query parameters, and the body is `{ "rows": [...], "nextCursor": "..." | null }`:
+
+```
+GET /api/orders?where[status]=paid&where[total][gte]=100&orderBy=-createdAt&limit=20
+GET /api/orders?where[buyerId][in]=alice&where[buyerId][in]=bob&include=buyer&cursor=WyJp...
+GET /api/orders?where[note][null]=true          # the field is not set
+GET /api/orders?where[buyerId][none]=true       # an empty `in`: no rows
+```
+
+Values are converted by field type (`int`, and `true` / `false` for `bool`). Parameters the route does not know are ignored; anything starting with `where[` that it cannot read is a 400. The typed client takes the same options and writes these parameters.
+
+### Row rules in SQL
+
+A `read` rule of these shapes becomes part of the query, with every value bound as a parameter:
+
+- `row.<field> <op> auth.<path>` or `row.<field> <op> <literal>`, either way round, with `==`, `!=`, `<`, `<=`, `>`, `>=`
+- `&&` and `||` of those, including parts that only read `auth`, such as `auth.role == 'admin' || row.ownerId == auth.userId`
+
+Any other rule is checked in memory: the table is read in batches until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
 
 ## Validation
 
@@ -278,12 +326,12 @@ if (!res.ok) return res.error;          // { kind: "denied" | "forbidden" | "not
 const post = res.value;                 // typed row
 
 await store.posts.get(post.id, { auth, include: ["author"] });
-await store.posts.list({ auth });
+await store.posts.list({ auth, orderBy: "title", limit: 20 });   // { rows, nextCursor }
 await store.posts.update(post.id, { title: "edited" }, { auth });
 await store.posts.delete(post.id, { auth: "system" });
 ```
 
-An included relation (`include` in the store, `?include=` on the routes) never shows more than a direct read of that entity would. The target's `read` policy applies to the same caller: a related row they may not read is `null` for `belongsTo` and left out of a `hasMany` list. A relation that points at a table with no entity in the config comes back empty for everyone but `"system"`.
+An included relation (`include` in the store, `?include=` on the routes) never shows more than a direct read of that entity would. The target's `read` policy applies to the same caller: a related row they may not read is `null` for `belongsTo` and left out of a `hasMany` list. Each relation is loaded with one query, however many rows the page has. A relation that points at a table with no entity in the config comes back empty for everyone but `"system"`.
 
 Every call says who is asking. Pass an `Auth` (or `null` for anonymous) and the entity's policies apply, exactly as on the routes. Pass `"system"` to skip policy checks from trusted code that enforces its own rules. Validation, relation checks and hooks always run. Expected failures come back as values; the store doesn't throw for them.
 
@@ -354,9 +402,10 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-160/160 tests green on Node, and the 63-test store and validation suite passes on Bun. Working today:
+181/181 tests green on Node, and the 84-test store, validation and list suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
+- Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL
 - Relations — `belongsTo` (FK validation on write) + `hasMany` (`?include=` expansion on read)
 - Entity files — `defineEntity` per feature, `defineConfig` to merge them, `store.only(...)` for a store scoped to some entities
 - Lifecycle hooks — beforeCreate / afterCreate / beforeUpdate / afterUpdate / beforeDelete / afterDelete
