@@ -8,6 +8,13 @@
 //   const res = await store.posts.create({ title: "hi", body: "x", authorId: "alice" }, { auth });
 //   if (res.ok) res.value.id;   // typed row
 //   else res.error.kind;        // "denied" | "forbidden" | "not-found" | ...
+//
+//   // All of the writes land, or none of them.
+//   await store.transaction(async (tx) => {
+//     const order = await tx.orders.create(newOrder, { auth });
+//     if (!order.ok) return order;
+//     return tx.lines.create({ ...newLine, orderId: order.value.id }, { auth });
+//   });
 
 import type { Kysely } from "kysely";
 import type { Auth, Cfg, EntityDef, HookCtx, InputOf, Policy } from "./types.ts";
@@ -20,8 +27,10 @@ import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
 import { compileRule, type SqlFilter } from "./rule-sql.ts";
 import { expandIncludes } from "./include.ts";
+import { runTransaction, TransactionError, type Scope } from "./transaction.ts";
 
 export type { Filter, ListQuery, OrderBy, Page, Where } from "./list-options.ts";
+export { TransactionError } from "./transaction.ts";
 
 /**
  * Who is calling. An `Auth` or `null` (anonymous) is checked against the
@@ -71,9 +80,26 @@ type EntityStores<DB> = {
   [K in keyof DB & string]: DB[K] extends Record<string, unknown> ? EntityStore<DB[K]> : never;
 };
 
+/** What a transaction block and a hook get: the entities, with no `transaction` of their own. */
+export type TxStore<DB> = EntityStores<DB> & {
+  /** A store holding the named entities and nothing else. */
+  only<K extends keyof DB & string>(...names: K[]): TxStore<Pick<DB, K>>;
+};
+
 export type Store<DB> = EntityStores<DB> & {
   /** A store holding the named entities and nothing else. */
   only<K extends keyof DB & string>(...names: K[]): Store<Pick<DB, K>>;
+  /**
+   * Run `block` as one transaction, on `tx`: the same entities and policies.
+   *
+   * - The block returns a value: commit, and resolve to that value.
+   * - It returns a failed `Result`: roll back, and resolve to that `Result`.
+   * - It throws, or a write inside it threw (caught or not): roll back, and reject.
+   *
+   * Rejects with `TransactionError`, without running the block, on a platform
+   * with no transactions (D1) and when called inside a transaction.
+   */
+  transaction<T>(block: (tx: TxStore<DB>) => T | Promise<T>): Promise<T>;
 };
 
 type Row = Record<string, unknown>;
@@ -99,36 +125,114 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // The store treats every table as a Record<string, unknown>; field
   // validation handles shape. Callers keep strict types through `Store<DB>`.
   const db = platform.db as unknown as DynDb;
-  const stores: Record<string, EntityStore<Row>> = {};
-  const store = withOnly(stores);
   const codecs = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, boolCodec(e)]));
-  for (const [name, entity] of Object.entries(cfg.entities)) {
-    if (name === "only") throw new Error("'only' is a store method and cannot name an entity");
-    stores[name] = entityStore(name, entity, cfg.entities, db, store, codecs);
+  const interactive = platform.transactions === "interactive";
+
+  /** The entity stores over one database handle: `db`, or a transaction's. */
+  function bind(handle: DynDb, atomic: Atomic, transaction: Begin, scope?: Scope) {
+    const stores: Record<string, EntityStore<Row>> = {};
+    const writes: Record<string, Writes> = {};
+    const store = withOnly(stores, transaction);
+    for (const [name, entity] of Object.entries(cfg.entities)) {
+      if (name === "only" || name === "transaction") {
+        throw new Error(`'${name}' is a store method and cannot name an entity`);
+      }
+      const built = entityStore(name, entity, cfg.entities, handle, store, codecs, (write) =>
+        atomic(name, writes, write),
+      );
+      writes[name] = built.writes;
+      stores[name] = scope ? tracked(built.api, scope) : built.api;
+    }
+    return { store, writes };
   }
+
+  /** A store inside a transaction: writes join it, and it cannot start another. */
+  const bindTx = (trx: DynDb, scope: Scope) =>
+    bind(
+      trx,
+      (name, writes, write) =>
+        write(writes[name]!, false).catch((error) => {
+          scope.doom(error);
+          throw error;
+        }),
+      () => async () => {
+        throw new TransactionError("transactions do not nest: use the store you were given");
+      },
+      scope,
+    );
+
+  const begin = <T>(block: (trx: DynDb, scope: Scope) => T | Promise<T>): Promise<T> =>
+    runTransaction(db, platform.isolate, block);
+
+  const { store } = bind(
+    db,
+    // A single write and its hooks get a transaction of their own, where there is one.
+    (name, writes, write) =>
+      interactive
+        ? begin((trx, scope) => write(bindTx(trx, scope).writes[name]!, true))
+        : write(writes[name]!, false),
+    (names) => async (block) => {
+      if (!interactive) {
+        throw new TransactionError("transactions are not supported on this adapter (D1 has none)");
+      }
+      return begin((trx, scope) => block(bindTx(trx, scope).store.only(...names)));
+    },
+  );
   // Checked here as well as in `defineConfig`, so the single-object config
   // fails at startup too, not later inside a hook.
   for (const [name, entity] of Object.entries(cfg.entities)) {
     for (const used of entity.uses ?? []) {
-      if (Object.hasOwn(stores, used.name)) continue;
+      if (Object.hasOwn(store, used.name)) continue;
       throw new Error(`entity '${name}' uses '${used.name}', which is not an entity in this config`);
     }
   }
   return store as unknown as Store<DB>;
 }
 
-/** Add `only` to a set of entity stores; non-enumerable so walks see entities alone. */
-function withOnly(stores: Record<string, EntityStore<Row>>): AnyStore {
+/** Make the transaction wait for every call made on this entity store. */
+function tracked(api: EntityStore<Row>, scope: Scope): EntityStore<Row> {
+  return {
+    create: (data, opts) => scope.track(api.create(data, opts)),
+    get: (id, opts) => scope.track(api.get(id, opts)),
+    list: (opts) => scope.track(api.list(opts)),
+    update: (id, patch, opts) => scope.track(api.update(id, patch, opts)),
+    delete: (id, opts) => scope.track(api.delete(id, opts)),
+  };
+}
+
+/** `transaction` for a store holding the named entities. */
+type Begin = (names: string[]) => (block: (tx: any) => any) => Promise<any>;
+
+/** Add the store methods to entity stores; non-enumerable so walks see entities alone. */
+function withOnly(stores: Record<string, EntityStore<Row>>, transaction: Begin): AnyStore {
   const only = (...names: string[]): AnyStore => {
     const picked: Record<string, EntityStore<Row>> = {};
     for (const name of names) {
       if (!Object.hasOwn(stores, name)) throw new Error(`no entity '${name}' in this store`);
       picked[name] = stores[name]!;
     }
-    return withOnly(picked);
+    return withOnly(picked, transaction);
   };
-  return Object.defineProperty(stores, "only", { value: only }) as unknown as AnyStore;
+  return Object.defineProperties(stores, {
+    only: { value: only },
+    transaction: { value: (block: (tx: any) => any) => transaction(Object.keys(stores))(block) },
+  }) as unknown as AnyStore;
 }
+
+/** The writing half of create, update and delete: what runs inside the transaction. */
+type Writes = {
+  create: (values: Row, auth: StoreAuth) => Promise<Result<Row>>;
+  /** `loaded` is the allowed row, or null to read and check it again. */
+  update: (id: string, patch: Row, auth: StoreAuth, loaded: Row | null) => Promise<Result<Row>>;
+  delete: (id: string, auth: StoreAuth) => Promise<Result<void>>;
+};
+
+/** Runs one write and its hooks. `opened`: a transaction was started just for it. */
+type Atomic = <T>(
+  name: string,
+  writes: Record<string, Writes>,
+  write: (writes: Writes, opened: boolean) => Promise<Result<T>>,
+) => Promise<Result<T>>;
 
 type Codec = { encode: (row: Row) => Row; decode: (row: Row) => Row };
 
@@ -159,7 +263,8 @@ function entityStore(
   db: DynDb,
   store: AnyStore,
   codecs: Map<string, Codec>,
-): EntityStore<Row> {
+  atomic: <T>(write: (writes: Writes, opened: boolean) => Promise<Result<T>>) => Promise<Result<T>>,
+): { api: EntityStore<Row>; writes: Writes } {
   const relations = entity.relations ?? {};
   const hooks = entity.hooks ?? {};
   const { encode } = codecs.get(name)!;
@@ -257,7 +362,60 @@ function entityStore(
     return ok(row);
   }
 
-  return {
+  const writes: Writes = {
+    async create(values, auth) {
+      let row: Row = { id: crypto.randomUUID(), ...values };
+      if (entity.timestamps) row.createdAt = row.updatedAt = new Date().toISOString();
+      if (hooks.beforeCreate) row = await hooks.beforeCreate(row, hookCtx(auth));
+      const fkErr = await validateBelongsTo(row);
+      if (fkErr) return err("relation-not-found", fkErr);
+      const failed = await write(db.insertInto(name).values(encode(row) as never));
+      if (failed) return failed;
+      if (hooks.afterCreate) await hooks.afterCreate(row, hookCtx(auth));
+      return ok(row);
+    },
+
+    async update(id, patch, auth, loaded) {
+      let existing = loaded;
+      if (!existing) {
+        const found = await loadAllowed(entity.policies.update, id, auth);
+        if (!found.ok) return found;
+        existing = found.value;
+      }
+      let filtered = patch;
+      if (hooks.beforeUpdate) filtered = await hooks.beforeUpdate(filtered, existing, hookCtx(auth));
+      // Nothing left to write: hand back the row as it is.
+      if (Object.keys(filtered).length === 0) return ok(existing);
+
+      const fkErr = await validateBelongsTo(filtered);
+      if (fkErr) return err("relation-not-found", fkErr);
+      if (entity.timestamps) filtered = { ...filtered, updatedAt: new Date().toISOString() };
+      const failed = await write(
+        db.updateTable(name).set(encode(filtered) as never).where("id" as never, "=", id as never),
+      );
+      if (failed) return failed;
+      const updated = await byId(name, id);
+      // Gone between the write and the re-read (a concurrent delete).
+      if (!updated) return NOT_FOUND;
+      if (hooks.afterUpdate) await hooks.afterUpdate(updated, existing, hookCtx(auth));
+      return ok(updated);
+    },
+
+    async delete(id, auth) {
+      const found = await loadAllowed(entity.policies.delete, id, auth);
+      if (!found.ok) return found;
+      const existing = found.value;
+
+      if (hooks.beforeDelete) await hooks.beforeDelete(existing, hookCtx(auth));
+      await db.deleteFrom(name).where("id" as never, "=", id as never).execute();
+      if (hooks.afterDelete) await hooks.afterDelete(existing, hookCtx(auth));
+      return ok(undefined);
+    },
+  };
+
+  // Policy checks and reading the input come first, outside the transaction, so
+  // a slow request body never holds it open.
+  const api: EntityStore<Row> = {
     async list({ auth, include: names = [], ...query }) {
       const decision = decide(entity.policies.read, auth);
       if (decision.effect === "deny") return err("denied", decision.reason);
@@ -290,54 +448,24 @@ function entityStore(
 
       const validated = validate(entity, await resolve(data));
       if (!validated.ok) return err("invalid", validated.message, validated.fields);
-
-      let row: Row = { id: crypto.randomUUID(), ...validated.value };
-      if (entity.timestamps) row.createdAt = row.updatedAt = new Date().toISOString();
-      if (hooks.beforeCreate) row = await hooks.beforeCreate(row, hookCtx(auth));
-      const fkErr = await validateBelongsTo(row);
-      if (fkErr) return err("relation-not-found", fkErr);
-      const failed = await write(db.insertInto(name).values(encode(row) as never));
-      if (failed) return failed;
-      if (hooks.afterCreate) await hooks.afterCreate(row, hookCtx(auth));
-      return ok(row);
+      return atomic((w) => w.create(validated.value, auth));
     },
 
     async update(id, patch, { auth }) {
       const found = await loadAllowed(entity.policies.update, id, auth);
       if (!found.ok) return found;
-      const existing = found.value;
 
       const validated = validate(entity, await resolve(patch), "update");
       if (!validated.ok) return err("invalid", validated.message, validated.fields);
-      let filtered: Row = validated.value;
-      delete filtered.id;
-      if (hooks.beforeUpdate) filtered = await hooks.beforeUpdate(filtered, existing, hookCtx(auth));
-      // Nothing left to write: hand back the row as it is.
-      if (Object.keys(filtered).length === 0) return ok(existing);
-
-      const fkErr = await validateBelongsTo(filtered);
-      if (fkErr) return err("relation-not-found", fkErr);
-      if (entity.timestamps) filtered = { ...filtered, updatedAt: new Date().toISOString() };
-      const failed = await write(
-        db.updateTable(name).set(encode(filtered) as never).where("id" as never, "=", id as never),
-      );
-      if (failed) return failed;
-      const updated = await byId(name, id);
-      // Gone between the write and the re-read (a concurrent delete).
-      if (!updated) return NOT_FOUND;
-      if (hooks.afterUpdate) await hooks.afterUpdate(updated, existing, hookCtx(auth));
-      return ok(updated);
+      const values: Row = validated.value;
+      delete values.id;
+      // A new transaction reads the row again, so the row rule holds for what is written.
+      return atomic((w, opened) => w.update(id, values, auth, opened ? null : found.value));
     },
 
     async delete(id, { auth }) {
-      const found = await loadAllowed(entity.policies.delete, id, auth);
-      if (!found.ok) return found;
-      const existing = found.value;
-
-      if (hooks.beforeDelete) await hooks.beforeDelete(existing, hookCtx(auth));
-      await db.deleteFrom(name).where("id" as never, "=", id as never).execute();
-      if (hooks.afterDelete) await hooks.afterDelete(existing, hookCtx(auth));
-      return ok(undefined);
+      return atomic((w) => w.delete(id, auth));
     },
   };
+  return { api, writes };
 }

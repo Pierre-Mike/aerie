@@ -7,7 +7,7 @@
 //   type DB = DbOf<typeof cfg>;
 
 import type { Cfg, EntityDef, FieldDef, Hooks, RowOf } from "./types.ts";
-import type { Store } from "./store.ts";
+import type { TxStore } from "./store.ts";
 
 type Fields = Record<string, FieldDef>;
 
@@ -38,7 +38,7 @@ type HookStore<
   F extends Fields,
   U extends readonly Entity[],
   T extends boolean,
-> = Store<DbOfList<U> & { [K in N]: RowOf<Entity<K, F, T>> }>;
+> = TxStore<DbOfList<U> & { [K in N]: RowOf<Entity<K, F, T>> }>;
 
 export function defineEntity<
   N extends string,
