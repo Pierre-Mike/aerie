@@ -23,7 +23,7 @@ export function buildApp<DB>(cfg: Cfg, platform: Platform<DB>, opts: BuildOpts =
   const app = new Hono<{ Variables: Vars }>();
   const store = createStore<DB>(cfg, platform);
   app.use("*", authMiddleware(cfg));
-  if (opts.crud ?? true) mountCrud(app, store);
+  if (opts.crud ?? true) mountCrud(app, store, cfg.entities);
   if (cfg.routes) {
     mountRoutes(app, cfg.routes, { db: platform.db, storage: platform.storage }, store);
   }

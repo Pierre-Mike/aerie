@@ -92,7 +92,7 @@ describe("relations", () => {
     });
 
     const res = await app.request("/api/posts?include=author");
-    const rows = (await res.json()) as { author: { name: string } }[];
+    const { rows } = (await res.json()) as { rows: { author: { name: string } }[] };
     expect(rows[0]?.author?.name).toBe("alice");
   });
 });

@@ -24,7 +24,7 @@ const doors = [
         const opts = { auth, include: [include] };
         const res = id ? await store[entity].get(id, opts) : await store[entity].list(opts);
         if (!res.ok) throw new Error(res.error.message);
-        return res.value;
+        return id ? res.value : (res.value as { rows: unknown }).rows;
       };
     },
   },
@@ -37,7 +37,8 @@ const doors = [
         const path = id ? `/api/${entity}/${id}` : `/api/${entity}`;
         const res = await app.request(`${path}?include=${include}`, { headers });
         expect(res.status).toBe(200);
-        return res.json();
+        const body = (await res.json()) as { rows?: unknown };
+        return id ? body : body.rows;
       };
     },
   },

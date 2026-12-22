@@ -12,14 +12,20 @@ export type { FieldProblem } from "./engine/validate.ts";
 export type {
   AnyStore,
   EntityStore,
+  Filter,
   Lazy,
+  ListQuery,
+  OrderBy,
+  Page,
   Result,
   Store,
   StoreAuth,
   StoreError,
   StoreErrorKind,
+  StoreListOpts,
   StoreOpts,
   StoreReadOpts,
+  Where,
 } from "./engine/store.ts";
 
 export interface Env {

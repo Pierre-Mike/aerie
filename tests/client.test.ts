@@ -34,7 +34,8 @@ describe("createClient", () => {
 
     // LIST
     const list = await c.posts.list();
-    expect(list).toHaveLength(1);
+    expect(list.rows).toHaveLength(1);
+    expect(list.nextCursor).toBeNull();
 
     // GET
     const fetched = await c.posts.get(post.id);
@@ -57,7 +58,7 @@ describe("createClient", () => {
     }) as typeof fetch;
 
     const c = createClient<DB>("http://localhost", { fetch: fetchShim });
-    const users = await c.users.list();
+    const { rows: users } = await c.users.list();
     expect(users.map((u) => u.id).sort()).toEqual(["a1", "admin1", "alice", "bob", "u1"]);
   });
 

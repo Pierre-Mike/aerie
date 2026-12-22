@@ -255,7 +255,7 @@ describe("bool fields", () => {
     expect(stored.rows).toEqual([{ done: 0, starred: 1 }]);
 
     expect(must(await store.tasks.get(task.id, system))).toMatchObject({ done: false, starred: true });
-    expect(must(await store.tasks.list(system))[0]).toMatchObject({ done: false, starred: true });
+    expect(must(await store.tasks.list(system)).rows[0]).toMatchObject({ done: false, starred: true });
     const withTasks = must(await store.lists.get(list.id, { ...system, include: ["tasks"] }));
     expect(withTasks).toMatchObject({ archived: false, tasks: [{ done: false, starred: true }] });
     const withList = must(await store.tasks.get(task.id, { ...system, include: ["list"] }));
@@ -273,7 +273,7 @@ describe("bool fields", () => {
     const done = must(await store.tasks.create({ listId: list.id, done: true }, system));
     const anyone = { auth: null };
 
-    expect(must(await store.tasks.list(anyone)).map((t) => t.id)).toEqual([open.id]);
+    expect(must(await store.tasks.list(anyone)).rows.map((t) => t.id)).toEqual([open.id]);
     expect((await store.tasks.get(done.id, anyone)).ok).toBe(false);
     const included = must(await store.lists.get(list.id, { ...anyone, include: ["tasks"] }));
     expect((included as unknown as { tasks: { id: string }[] }).tasks.map((t) => t.id)).toEqual([open.id]);
@@ -316,7 +316,7 @@ describe("what the table refuses", () => {
       error: { kind: "invalid", message: "field level must not be null", fields: levelNull },
     });
     expect(problems(await store.gauges.update(row.id, { level: null }, system))).toEqual(["invalid", levelNull]);
-    expect(must(await store.gauges.list(system))).toHaveLength(1);
+    expect(must(await store.gauges.list(system)).rows).toHaveLength(1);
   });
 
   it("is a 400 over HTTP, with no SQL in the body", async () => {

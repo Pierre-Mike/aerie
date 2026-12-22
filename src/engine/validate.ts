@@ -41,12 +41,11 @@ export function validate(
       message ||= `missing field: ${name}`;
       continue;
     }
-    // `null` clears an optional field.
-    if ((given === null && !required) || checkType(type, given)) {
+    const problem = valueProblem(type, required, given);
+    if (problem === null) {
       value[name] = given;
       continue;
     }
-    const problem = `expected ${describe(type)}, got ${given === null ? "null" : typeof given}`;
     fields.push({ name, problem });
     message ||= `field ${name} ${problem}`;
   }
@@ -54,7 +53,14 @@ export function validate(
   return { ok: true, value };
 }
 
-function spec(def: FieldDef): { type: FieldType; required: boolean; fallback: unknown } {
+/** Why `value` cannot be stored in such a field, or `null` when it can. */
+export function valueProblem(type: FieldType, required: boolean, value: unknown): string | null {
+  // `null` clears an optional field.
+  if ((value === null && !required) || checkType(type, value)) return null;
+  return `expected ${describe(type)}, got ${value === null ? "null" : typeof value}`;
+}
+
+export function spec(def: FieldDef): { type: FieldType; required: boolean; fallback: unknown } {
   if (typeof def === "string") return { type: def, required: true, fallback: undefined };
   return { type: def.type, required: def.required ?? true, fallback: def.default };
 }
