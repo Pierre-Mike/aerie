@@ -23,7 +23,7 @@ const open = { create: "authenticated", read: "public", update: "public", delete
 
 const logs = defineEntity("logs", { fields: { text: "string" }, policies: open });
 const orders = defineEntity("orders", {
-  fields: { ref: "string", buyerId: "string" },
+  fields: { ref: "string", buyerId: "string", paid: { type: "bool", default: false } },
   policies: { ...open, update: { rule: "row.buyerId == auth.userId" } },
 });
 const lines = defineEntity("lines", {
@@ -43,7 +43,7 @@ function database(): Platform<DB> {
   const { platform, raw } = nodeSqlitePlatform<DB>();
   raw.exec(`
     CREATE TABLE logs (id TEXT PRIMARY KEY, text TEXT NOT NULL);
-    CREATE TABLE orders (id TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, buyerId TEXT NOT NULL);
+    CREATE TABLE orders (id TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, buyerId TEXT NOT NULL, paid INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE lines (id TEXT PRIMARY KEY, orderId TEXT NOT NULL REFERENCES orders(id), sku TEXT NOT NULL);
   `);
   return platform;
@@ -120,6 +120,77 @@ describe("store.transaction", () => {
     expect(await rows()).toEqual(NONE);
   });
 
+  it("rolls back and rejects when a failed write is ignored", async () => {
+    const { store, rows } = setup();
+    const ignored = [
+      (tx: TxStore<DB>) => tx.orders.create(order(), mine), // conflict with the first
+      (tx: TxStore<DB>) => tx.orders.create({ ref: 5 } as never, mine), // invalid
+      (tx: TxStore<DB>) => tx.orders.create(order("b"), { auth: null }), // denied
+      (tx: TxStore<DB>) => tx.lines.create({ orderId: "nope", sku: "tea" }, mine), // relation-not-found
+      (tx: TxStore<DB>) => tx.orders.update("nope", { ref: "c" }, mine), // not-found
+      (tx: TxStore<DB>) => tx.orders.delete("nope", mine), // not-found
+    ];
+    for (const write of ignored) {
+      const res = store.transaction(async (tx) => {
+        await tx.orders.create(order(), mine);
+        await write(tx);
+        await tx.logs.create({ text: "carried on" }, mine);
+        return "done";
+      });
+      await expect(res).rejects.toThrow(TransactionError);
+      await expect(res).rejects.toThrow("failed inside a transaction");
+      expect(await rows()).toEqual(NONE);
+    }
+    const named = await store
+      .transaction(async (tx) => void (await tx.lines.create({ orderId: "nope", sku: "tea" }, mine)))
+      .catch((error: Error) => error);
+    expect(named).toMatchObject({ cause: { kind: "relation-not-found" } });
+    expect((named as Error).message).toContain("lines.create");
+  });
+
+  it("a failed read does not stop the commit", async () => {
+    const { store, rows } = setup();
+    const res = await store.transaction(async (tx) => {
+      const found = await tx.orders.get("nope", mine);
+      expect(found).toMatchObject({ ok: false, error: { kind: "not-found" } });
+      return tx.orders.create(order(), mine);
+    });
+    expect(res.ok).toBe(true);
+    expect(await rows()).toEqual({ orders: 1, lines: 0, logs: 0 });
+  });
+
+  it("reads inside tx see its writes, with include, paging and bools as outside", async () => {
+    const { store, rows } = setup();
+    await store.transaction(async (tx) => {
+      const made = await tx.orders.create({ ...order(), paid: true }, mine);
+      if (!made.ok) throw new Error("setup");
+      expect(made.value.paid).toBe(true);
+      for (const sku of ["a", "b", "c"]) await tx.lines.create({ orderId: made.value.id, sku }, mine);
+
+      expect(await tx.orders.get(made.value.id, mine)).toMatchObject({ value: { paid: true } });
+      const paid = await tx.orders.list({ ...mine, where: { paid: true } });
+      expect(paid).toMatchObject({ ok: true, value: { rows: [{ id: made.value.id, paid: true }] } });
+
+      const first = await tx.lines.list({ ...mine, limit: 2, orderBy: "sku", include: ["order"] });
+      if (!first.ok) throw new Error("list");
+      expect(first.value.rows.map((r) => r.sku)).toEqual(["a", "b"]);
+      expect(first.value.rows[0]).toMatchObject({ order: { id: made.value.id, paid: true } });
+      const next = await tx.lines.list({ ...mine, limit: 2, orderBy: "sku", cursor: first.value.nextCursor! });
+      expect(next).toMatchObject({ ok: true, value: { rows: [{ sku: "c" }] } });
+      throw new Error("undo");
+    }).catch(() => {});
+    expect(await rows()).toEqual(NONE);
+  });
+
+  it("many writes at once on tx all land", async () => {
+    const { store, rows } = setup();
+    const all = await store.transaction((tx) =>
+      Promise.all(Array.from({ length: 30 }, (_, i) => tx.orders.create(order(`p${i}`), mine))),
+    );
+    expect(all.every((res) => res.ok)).toBe(true);
+    expect(await rows()).toEqual({ orders: 30, lines: 0, logs: 0 });
+  });
+
   it("keeps the policies and row rules of the store", async () => {
     const { store, rows } = setup();
     const made = await store.orders.create(order(), mine);
@@ -157,7 +228,7 @@ describe("store.transaction", () => {
     expect(await rows()).toEqual(NONE);
   });
 
-  it("throws, not hangs, on the outer store or db inside the block", async () => {
+  it("throws, not hangs, on the outer store or db inside the block", { timeout: 2000 }, async () => {
     const { store, platform, rows } = setup();
     for (const outside of [
       () => store.orders.create(order("out"), mine),
@@ -220,9 +291,15 @@ describe("store.transaction", () => {
     expect(await rows()).toEqual(NONE);
   });
 
-  it("reserves the name: no entity can be called 'transaction'", () => {
+  it("reserves the name: no entity can be called 'transaction', in either config shape", () => {
     const cfg = { jwt: { secret: SECRET }, entities: { transaction: logs } };
     expect(() => createStore(cfg, database())).toThrow("'transaction' is a store method");
+    const files = defineConfig({
+      jwt: { secret: SECRET },
+      entities: [defineEntity("transaction", { fields: { text: "string" }, policies: open })],
+    });
+    expect(() => createStore(files, database())).toThrow("'transaction' is a store method");
+    expect(() => buildApp(files, database())).toThrow("'transaction' is a store method");
   });
 
   it("is one call from a custom route", async () => {
@@ -304,6 +381,48 @@ describe("single writes are atomic", () => {
     expect(await platform.db.selectFrom("orders").selectAll().execute()).toEqual([]);
   });
 
+  it("a throwing before hook undoes what it wrote", async () => {
+    const boom = async (_: unknown, ctx: { store: unknown }) => {
+      await log(ctx);
+      return fail();
+    };
+    const hooks = { beforeUpdate: (_p: unknown, _e: unknown, ctx: { store: unknown }) => boom(_p, ctx), beforeDelete: boom };
+    const { store, rows } = setup(hooks as Hooks<any>);
+    const made = await store.orders.create(order(), mine);
+    if (!made.ok) throw new Error("setup");
+    await expect(store.orders.update(made.value.id, { ref: "b" }, mine)).rejects.toThrow("boom");
+    await expect(store.orders.delete(made.value.id, mine)).rejects.toThrow("boom");
+    expect(await rows()).toEqual({ orders: 1, lines: 0, logs: 0 });
+
+    const creating = setup({ beforeCreate: boom } as Hooks<any>);
+    await expect(creating.store.orders.create(order(), mine)).rejects.toThrow("boom");
+    expect(await creating.rows()).toEqual(NONE);
+  });
+
+  it("a hook that ignores a failed write of its own fails the whole write", async () => {
+    const { store, rows } = setup({
+      afterCreate: async (_row, ctx) => {
+        await (ctx.store as TxStore<DB>).logs.create({ text: 5 } as never, system);
+      },
+    });
+    const res = store.orders.create(order(), mine);
+    await expect(res).rejects.toThrow(TransactionError);
+    await expect(res).rejects.toThrow("logs.create failed inside a transaction (invalid");
+    expect(await rows()).toEqual(NONE);
+  });
+
+  it("a hook on the outer store throws inside a block too", { timeout: 2000 }, async () => {
+    const platform = database();
+    const store: Store<DB> = createStore<DB>(
+      config({ beforeCreate: async (row) => (await store.logs.create({ text: "outer" }, system), row) }),
+      platform,
+    );
+    await expect(store.transaction((tx) => tx.orders.create(order(), mine))).rejects.toThrow("use `tx`");
+    await expect(store.orders.create(order(), mine)).rejects.toThrow("use `tx`");
+    expect(await platform.db.selectFrom("logs").selectAll().execute()).toEqual([]);
+    expect(await platform.db.selectFrom("orders").selectAll().execute()).toEqual([]);
+  });
+
   it("reads lazy input before the transaction starts", async () => {
     const { store } = setup();
     const res = await store.orders.create(async () => {
@@ -311,6 +430,55 @@ describe("single writes are atomic", () => {
       return order();
     }, mine);
     expect(res.ok).toBe(true);
+  });
+});
+
+describe("many callers at once, no transaction of their own", () => {
+  const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+  it("parallel creates, updates, deletes, gets and lists all succeed", { timeout: 10_000 }, async () => {
+    const { store, rows } = setup();
+    const made = await Promise.all(Array.from({ length: 60 }, (_, i) => store.orders.create(order(`r${i}`), mine)));
+    const ids = made.map((res) => {
+      if (!res.ok) throw new Error(res.error.message);
+      return res.value.id;
+    });
+    const jobs: Promise<{ ok: boolean }>[] = [];
+    for (let i = 0; i < 60; i++) {
+      jobs.push(i < 40 ? store.orders.update(ids[i]!, { paid: true }, mine) : store.orders.delete(ids[i]!, mine));
+      jobs.push(store.orders.list({ ...mine, limit: 10 }));
+      jobs.push(store.orders.get(ids[(i * 7) % 40]!, mine));
+      jobs.push(store.orders.create(order(`s${i}`), mine));
+      jobs.push(store.lines.create({ orderId: ids[i % 40]!, sku: `k${i}` }, mine));
+    }
+    const done = await Promise.all(jobs);
+    expect(done.filter((res) => !res.ok)).toEqual([]);
+    expect(await rows()).toEqual({ orders: 100, lines: 60, logs: 0 });
+    const paid = await store.orders.list({ ...mine, where: { paid: true }, limit: 100 });
+    expect(paid.ok && paid.value.rows.length).toBe(40);
+  });
+
+  it("wait for open blocks and slow hooks, and none fails", { timeout: 10_000 }, async () => {
+    const { store, rows } = setup({ afterCreate: () => pause(2) });
+    const blocks = Array.from({ length: 6 }, (_, i) =>
+      store.transaction(async (tx) => {
+        const made = await tx.orders.create(order(`t${i}`), mine);
+        await pause(3);
+        const seen = await tx.orders.list({ ...mine, limit: 100 });
+        if (i % 2) throw new Error("undo");
+        return made.ok && seen.ok;
+      }).catch((error: Error) => error.message),
+    );
+    const others = Array.from({ length: 30 }, (_, i) =>
+      i % 3 === 0
+        ? store.orders.list({ ...mine, limit: 5 })
+        : i % 3 === 1
+          ? store.orders.create(order(`o${i}`), mine)
+          : store.logs.create({ text: `l${i}` }, mine),
+    );
+    expect(await Promise.all(blocks)).toEqual([true, "undo", true, "undo", true, "undo"]);
+    expect((await Promise.all(others)).filter((res) => !res.ok)).toEqual([]);
+    expect(await rows()).toEqual({ orders: 13, lines: 0, logs: 10 });
   });
 });
 
@@ -331,6 +499,41 @@ describe("a platform with no transactions", () => {
     const { store, rows } = setup({ afterCreate: fail }, { transactions: "none" });
     await expect(store.orders.create(order(), mine)).rejects.toThrow("boom");
     expect(await rows()).toEqual({ orders: 1, lines: 0, logs: 0 });
+  });
+
+  it("leaves D1 single writes as they were: no begin, and a clear error for a block", async () => {
+    const { raw } = nodeSqlitePlatform<DB>();
+    raw.exec("CREATE TABLE logs (id TEXT PRIMARY KEY, text TEXT NOT NULL)");
+    const seen: string[] = [];
+    // Just enough of D1Database for kysely-d1: prepare(sql).bind(...).all().
+    const d1 = {
+      prepare: (text: string) => ({
+        bind: (...params: unknown[]) => ({
+          all: async () => {
+            seen.push(text);
+            const statement = raw.prepare(text);
+            if (/^\s*select/i.test(text)) return { results: statement.all(...params), meta: { changes: 0 } };
+            return { results: [], meta: { changes: statement.run(...params).changes } };
+          },
+        }),
+      }),
+    };
+    const cfg = defineConfig({ jwt: { secret: SECRET }, entities: [logs] });
+    const store = createStore<DbOf<typeof cfg>>(cfg, cloudflarePlatform(d1 as never));
+
+    const made = await store.logs.create({ text: "a" }, system);
+    if (!made.ok) throw new Error(made.error.message);
+    expect(await store.logs.update(made.value.id, { text: "b" }, system)).toMatchObject({ value: { text: "b" } });
+    expect(await store.logs.list(system)).toMatchObject({ value: { rows: [{ text: "b" }] } });
+    expect(await store.logs.delete(made.value.id, system)).toEqual({ ok: true, value: undefined });
+    expect(seen.filter((text) => /begin|commit|rollback|savepoint/i.test(text))).toEqual([]);
+    // update: the row check, the write, the re-read. Nothing added by transactions.
+    expect(seen.filter((text) => /^(insert|update|delete)/i.test(text))).toHaveLength(3);
+
+    let ran = false;
+    const res = store.transaction(() => void (ran = true));
+    await expect(res).rejects.toThrow("undo the earlier ones yourself");
+    expect(ran).toBe(false);
   });
 
   it("is what the Cloudflare adapter says, as kysely-d1 cannot begin one", async () => {

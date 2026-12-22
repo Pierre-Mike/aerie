@@ -1,5 +1,6 @@
 // The transaction runner behind `store.transaction` and every single write.
-// Commits when the block returns, rolls back on a failed `Result` or a throw.
+// Commits when the block returns and every write in it succeeded. Rolls back on
+// a failed `Result`, a throw, or a failed write the block did not return.
 //
 // Example:
 //   const value = await runTransaction(db, platform.isolate, async (trx, scope) => {
@@ -20,6 +21,8 @@ export type Scope = {
   track: <T>(call: Promise<T>) => Promise<T>;
   /** A write threw part way: roll back even if the block catches the error. */
   doom: (error: unknown) => void;
+  /** A write came back as a failed `Result`: roll back even if the block ignores it. */
+  failed: (write: string, error: { kind: string; message: string }) => void;
 };
 
 class Rollback {
@@ -37,6 +40,7 @@ export async function runTransaction<DB, T>(
 ): Promise<T> {
   const pending = new Set<Promise<unknown>>();
   let failure: { error: unknown } | undefined;
+  let ignored: TransactionError | undefined;
   let ended = false;
 
   const scope: Scope = {
@@ -48,6 +52,13 @@ export async function runTransaction<DB, T>(
     },
     doom(error) {
       failure ??= { error };
+    },
+    failed(write, error) {
+      ignored ??= new TransactionError(
+        `${write} failed inside a transaction (${error.kind}: ${error.message}) and the code carried on, ` +
+          "so everything was rolled back: return the failed Result, or check with get or list first",
+        { cause: error },
+      );
     },
   };
   // A handle kept past the end would write outside any transaction.
@@ -80,6 +91,8 @@ export async function runTransaction<DB, T>(
       if (unawaited) {
         throw new TransactionError("the block returned while a store call was running: await every call");
       }
+      // Committing the rest would keep half of what the block meant to write.
+      if (ignored) throw ignored;
       return value;
     });
   } catch (error) {

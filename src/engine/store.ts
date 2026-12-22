@@ -92,12 +92,14 @@ export type Store<DB> = EntityStores<DB> & {
   /**
    * Run `block` as one transaction, on `tx`: the same entities and policies.
    *
-   * - The block returns a value: commit, and resolve to that value.
+   * - Every write succeeded and the block returns a value: commit, and resolve to that value.
    * - It returns a failed `Result`: roll back, and resolve to that `Result`.
    * - It throws, or a write inside it threw (caught or not): roll back, and reject.
+   * - A create, update or delete came back failed and the block returned
+   *   something else: roll back, and reject with `TransactionError`.
    *
    * Rejects with `TransactionError`, without running the block, on a platform
-   * with no transactions (D1) and when called inside a transaction.
+   * with no interactive transactions (D1) and when called inside a transaction.
    */
   transaction<T>(block: (tx: TxStore<DB>) => T | Promise<T>): Promise<T>;
 };
@@ -141,7 +143,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
         atomic(name, writes, write),
       );
       writes[name] = built.writes;
-      stores[name] = scope ? tracked(built.api, scope) : built.api;
+      stores[name] = scope ? tracked(name, built.api, scope) : built.api;
     }
     return { store, writes };
   }
@@ -173,7 +175,10 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
         : write(writes[name]!, false),
     (names) => async (block) => {
       if (!interactive) {
-        throw new TransactionError("transactions are not supported on this adapter (D1 has none)");
+        throw new TransactionError(
+          "transactions are not supported on this adapter (D1 has none): nothing ran. " +
+            "Make the writes one by one and undo the earlier ones yourself if a later one fails",
+        );
       }
       return begin((trx, scope) => block(bindTx(trx, scope).store.only(...names)));
     },
@@ -189,14 +194,24 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   return store as unknown as Store<DB>;
 }
 
-/** Make the transaction wait for every call made on this entity store. */
-function tracked(api: EntityStore<Row>, scope: Scope): EntityStore<Row> {
+/**
+ * Make the transaction wait for every call made on this entity store, and
+ * note each write that fails: the transaction then cannot commit.
+ */
+function tracked(name: string, api: EntityStore<Row>, scope: Scope): EntityStore<Row> {
+  const write = <T>(op: string, call: Promise<Result<T>>) =>
+    scope.track(
+      call.then((res) => {
+        if (!res.ok) scope.failed(`${name}.${op}`, res.error);
+        return res;
+      }),
+    );
   return {
-    create: (data, opts) => scope.track(api.create(data, opts)),
+    create: (data, opts) => write("create", api.create(data, opts)),
     get: (id, opts) => scope.track(api.get(id, opts)),
     list: (opts) => scope.track(api.list(opts)),
-    update: (id, patch, opts) => scope.track(api.update(id, patch, opts)),
-    delete: (id, opts) => scope.track(api.delete(id, opts)),
+    update: (id, patch, opts) => write("update", api.update(id, patch, opts)),
+    delete: (id, opts) => write("delete", api.delete(id, opts)),
   };
 }
 
