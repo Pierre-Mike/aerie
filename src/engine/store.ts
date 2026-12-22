@@ -34,7 +34,7 @@ export type StoreErrorKind =
 
 export type StoreError = { kind: StoreErrorKind; message: string };
 
-export type Result<T> = { ok: true; value: T } | { ok: false; error: StoreError };
+export type Result<T, E = StoreError> = { ok: true; value: T } | { ok: false; error: E };
 
 /**
  * Input given as a value, or as a function the store calls only once the

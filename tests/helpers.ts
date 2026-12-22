@@ -1,6 +1,5 @@
 // Shared test helpers — setup, signing, common users.
 
-import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildApp } from "../src/engine/build.ts";
@@ -8,16 +7,12 @@ import { nodeSqlitePlatform } from "../src/adapters/node-sqlite.ts";
 import type { Cfg } from "../src/engine/types.ts";
 import type { Platform } from "../src/engine/platform.ts";
 import { buildConfig, type DB } from "../src/config.ts";
+import { testToken } from "../src/testing.ts";
 
 export const SECRET = "test-secret-32-bytes-minimum-padding-xx";
-const KEY = new TextEncoder().encode(SECRET);
 
-export async function token(p: Record<string, unknown>): Promise<string> {
-  return new SignJWT(p)
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime("1h")
-    .sign(KEY);
+export function token(p: Record<string, unknown>): Promise<string> {
+  return testToken(p, SECRET);
 }
 
 export function bearer(t: string): HeadersInit {
