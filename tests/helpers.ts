@@ -6,7 +6,7 @@ import { buildApp } from "../src/engine/build.ts";
 import { nodeSqlitePlatform } from "../src/adapters/node-sqlite.ts";
 import type { Cfg } from "../src/engine/types.ts";
 import type { Platform } from "../src/engine/platform.ts";
-import { buildConfig, type DB } from "../src/config.ts";
+import { buildConfig, type DB } from "../samples/worker/config.ts";
 import { testToken } from "../src/testing.ts";
 
 export const SECRET = "test-secret-32-bytes-minimum-padding-xx";
@@ -24,7 +24,7 @@ const SEED_USER_IDS = ["alice", "bob", "u1", "admin1", "a1"] as const;
 /** In-memory SQLite with the schema applied and users seeded. No app. */
 export function seededPlatform<DB = unknown>(seedUsers = true): Platform<DB> {
   const { platform, raw } = nodeSqlitePlatform<DB>();
-  const sql = readFileSync(join(__dirname, "../migrations/0001_init.sql"), "utf8");
+  const sql = readFileSync(join(__dirname, "../samples/worker/migrations/0001_init.sql"), "utf8");
   raw.exec(sql);
   if (seedUsers) {
     for (const id of SEED_USER_IDS) {

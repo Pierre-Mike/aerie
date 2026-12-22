@@ -1,4 +1,4 @@
-import { defineEntity } from "../../engine/entity.ts";
+import { defineEntity } from "../../../../src/engine/entity.ts";
 
 export const posts = defineEntity("posts", {
   fields: {

@@ -6,7 +6,7 @@ import { SECRET, seededPlatform, token, bearer } from "./helpers.ts";
 import { createStore } from "../src/engine/store.ts";
 import { buildApp } from "../src/engine/build.ts";
 import type { Auth, Cfg, Policy } from "../src/engine/types.ts";
-import { buildConfig, type DB } from "../src/config.ts";
+import { buildConfig, type DB } from "../samples/worker/config.ts";
 
 type Row = Record<string, any>;
 type Read = (entity: "users" | "posts", auth: Auth | null, include: string, id?: string) => Promise<any>;

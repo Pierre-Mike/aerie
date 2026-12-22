@@ -8,8 +8,8 @@ import { createStore, type Store } from "../src/engine/store.ts";
 import { buildApp } from "../src/engine/build.ts";
 import { defineRoute } from "../src/engine/route.ts";
 import type { Auth, Cfg, DbOf } from "../src/engine/types.ts";
-import { users } from "../src/features/users/users.ts";
-import { posts } from "../src/features/posts/posts.ts";
+import { users } from "../samples/worker/features/users/users.ts";
+import { posts } from "../samples/worker/features/posts/posts.ts";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const holds = <T extends true>() => {};

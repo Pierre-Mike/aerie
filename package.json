@@ -1,100 +1,200 @@
 {
   "name": "aerie",
   "version": "0.0.1",
-  "description": "One config file → typed CRUD + auth on Cloudflare Workers (or anywhere).",
+  "description": "One config file → typed CRUD + auth on Cloudflare Workers or Bun.",
   "type": "module",
   "license": "MIT",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": [
+        "./dist/index.d.ts",
+        "./src/index.ts"
+      ],
+      "bun": "./src/index.ts",
+      "workerd": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./client": {
-      "types": "./src/client.ts",
-      "default": "./src/client.ts"
+      "types": [
+        "./dist/client.d.ts",
+        "./src/client.ts"
+      ],
+      "bun": "./src/client.ts",
+      "workerd": "./src/client.ts",
+      "import": "./dist/client.js",
+      "default": "./dist/client.js"
     },
     "./store": {
-      "types": "./src/engine/store.ts",
-      "default": "./src/engine/store.ts"
+      "types": [
+        "./dist/engine/store.d.ts",
+        "./src/engine/store.ts"
+      ],
+      "bun": "./src/engine/store.ts",
+      "workerd": "./src/engine/store.ts",
+      "import": "./dist/engine/store.js",
+      "default": "./dist/engine/store.js"
     },
     "./entity": {
-      "types": "./src/engine/entity.ts",
-      "default": "./src/engine/entity.ts"
+      "types": [
+        "./dist/engine/entity.d.ts",
+        "./src/engine/entity.ts"
+      ],
+      "bun": "./src/engine/entity.ts",
+      "workerd": "./src/engine/entity.ts",
+      "import": "./dist/engine/entity.js",
+      "default": "./dist/engine/entity.js"
     },
     "./auth": {
-      "types": "./src/engine/auth.ts",
-      "default": "./src/engine/auth.ts"
+      "types": [
+        "./dist/engine/auth.d.ts",
+        "./src/engine/auth.ts"
+      ],
+      "bun": "./src/engine/auth.ts",
+      "workerd": "./src/engine/auth.ts",
+      "import": "./dist/engine/auth.js",
+      "default": "./dist/engine/auth.js"
     },
     "./testing": {
-      "types": "./src/testing.ts",
-      "default": "./src/testing.ts"
+      "types": [
+        "./dist/testing.d.ts",
+        "./src/testing.ts"
+      ],
+      "bun": "./src/testing.ts",
+      "workerd": "./src/testing.ts",
+      "import": "./dist/testing.js",
+      "default": "./dist/testing.js"
     },
     "./drizzle": {
-      "types": "./src/engine/drizzle.ts",
-      "default": "./src/engine/drizzle.ts"
+      "types": [
+        "./dist/engine/drizzle.d.ts",
+        "./src/engine/drizzle.ts"
+      ],
+      "bun": "./src/engine/drizzle.ts",
+      "workerd": "./src/engine/drizzle.ts",
+      "import": "./dist/engine/drizzle.js",
+      "default": "./dist/engine/drizzle.js"
     },
     "./route": {
-      "types": "./src/engine/route.ts",
-      "default": "./src/engine/route.ts"
+      "types": [
+        "./dist/engine/route.d.ts",
+        "./src/engine/route.ts"
+      ],
+      "bun": "./src/engine/route.ts",
+      "workerd": "./src/engine/route.ts",
+      "import": "./dist/engine/route.js",
+      "default": "./dist/engine/route.js"
     },
     "./engine": {
-      "types": "./src/engine/build.ts",
-      "default": "./src/engine/build.ts"
+      "types": [
+        "./dist/engine/build.d.ts",
+        "./src/engine/build.ts"
+      ],
+      "bun": "./src/engine/build.ts",
+      "workerd": "./src/engine/build.ts",
+      "import": "./dist/engine/build.js",
+      "default": "./dist/engine/build.js"
     },
     "./types": {
-      "types": "./src/engine/types.ts",
-      "default": "./src/engine/types.ts"
+      "types": [
+        "./dist/engine/types.d.ts",
+        "./src/engine/types.ts"
+      ],
+      "bun": "./src/engine/types.ts",
+      "workerd": "./src/engine/types.ts",
+      "import": "./dist/engine/types.js",
+      "default": "./dist/engine/types.js"
     },
     "./platform": {
-      "types": "./src/engine/platform.ts",
-      "default": "./src/engine/platform.ts"
+      "types": [
+        "./dist/engine/platform.d.ts",
+        "./src/engine/platform.ts"
+      ],
+      "bun": "./src/engine/platform.ts",
+      "workerd": "./src/engine/platform.ts",
+      "import": "./dist/engine/platform.js",
+      "default": "./dist/engine/platform.js"
     },
     "./adapters/cloudflare": {
-      "types": "./src/adapters/cloudflare.ts",
-      "default": "./src/adapters/cloudflare.ts"
+      "types": [
+        "./dist/adapters/cloudflare.d.ts",
+        "./src/adapters/cloudflare.ts"
+      ],
+      "bun": "./src/adapters/cloudflare.ts",
+      "workerd": "./src/adapters/cloudflare.ts",
+      "import": "./dist/adapters/cloudflare.js",
+      "default": "./dist/adapters/cloudflare.js"
     },
     "./adapters/node-sqlite": {
-      "types": "./src/adapters/node-sqlite.ts",
-      "default": "./src/adapters/node-sqlite.ts"
+      "types": [
+        "./dist/adapters/node-sqlite.d.ts",
+        "./src/adapters/node-sqlite.ts"
+      ],
+      "bun": "./src/adapters/node-sqlite.ts",
+      "workerd": "./src/adapters/node-sqlite.ts",
+      "import": "./dist/adapters/node-sqlite.js",
+      "default": "./dist/adapters/node-sqlite.js"
     },
     "./adapters/bun-sqlite": {
-      "types": "./src/adapters/bun-sqlite.ts",
-      "default": "./src/adapters/bun-sqlite.ts"
+      "types": [
+        "./dist/adapters/bun-sqlite.d.ts",
+        "./src/adapters/bun-sqlite.ts"
+      ],
+      "bun": "./src/adapters/bun-sqlite.ts",
+      "workerd": "./src/adapters/bun-sqlite.ts",
+      "import": "./dist/adapters/bun-sqlite.js",
+      "default": "./dist/adapters/bun-sqlite.js"
     },
     "./adapters/fs-storage": {
-      "types": "./src/adapters/fs-storage.ts",
-      "default": "./src/adapters/fs-storage.ts"
+      "types": [
+        "./dist/adapters/fs-storage.d.ts",
+        "./src/adapters/fs-storage.ts"
+      ],
+      "bun": "./src/adapters/fs-storage.ts",
+      "workerd": "./src/adapters/fs-storage.ts",
+      "import": "./dist/adapters/fs-storage.js",
+      "default": "./dist/adapters/fs-storage.js"
     }
   },
   "files": [
+    "dist",
     "src",
-    "migrations",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepare": "node scripts/prepare.mjs",
+    "check:pack": "node scripts/check-pack.mjs",
+    "dev": "wrangler dev -c samples/worker/wrangler.jsonc",
+    "deploy": "wrangler deploy -c samples/worker/wrangler.jsonc",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:bun": "bun test",
     "typecheck": "tsc --noEmit",
-    "migrate:local": "wrangler d1 migrations apply aerie --local",
-    "migrate:remote": "wrangler d1 migrations apply aerie --remote"
+    "migrate:local": "wrangler d1 migrations apply aerie --local -c samples/worker/wrangler.jsonc",
+    "migrate:remote": "wrangler d1 migrations apply aerie --remote -c samples/worker/wrangler.jsonc"
   },
   "dependencies": {
-    "drizzle-orm": "^0.45.2",
     "hono": "^4.6.0",
     "jose": "^5.9.0",
     "jsep": "^1.4.0",
-    "kysely": "^0.27.4",
-    "kysely-d1": "^0.3.0"
+    "kysely": "^0.27.4"
   },
   "peerDependencies": {
-    "better-sqlite3": "^11.3.0"
+    "better-sqlite3": "^11.3.0",
+    "drizzle-orm": "^0.45.2",
+    "kysely-d1": "^0.3.0"
   },
   "peerDependenciesMeta": {
     "better-sqlite3": {
+      "optional": true
+    },
+    "drizzle-orm": {
+      "optional": true
+    },
+    "kysely-d1": {
       "optional": true
     }
   },
@@ -104,7 +204,9 @@
     "better-sqlite3": "^11.3.0",
     "bun-types": "^1.5.0",
     "drizzle-kit": "^0.31.10",
-    "typescript": "^5.5.4",
+    "drizzle-orm": "^0.45.2",
+    "kysely-d1": "^0.3.0",
+    "typescript": "^5.9.3",
     "vitest": "^2.0.5",
     "wrangler": "^3.72.0"
   }

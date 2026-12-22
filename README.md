@@ -43,15 +43,67 @@ That's it. Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD ro
 - **Local-first** — `wrangler dev` gives you the full stack against local D1. Tests run via Vitest with in-memory SQLite.
 - **Tiny** — ~600 LOC of engine + sample. Read it in an afternoon. Own it.
 
+## Install
+
+aerie is not on a package registry yet. Depend on it by git URL, pinned to a tag or commit:
+
+```bash
+bun add github:Pierre-Mike/aerie#<tag-or-commit>
+npm install github:Pierre-Mike/aerie#<tag-or-commit>
+```
+
+`dist/` (JavaScript and type declarations) is not in git. The `prepare` script builds it, and npm runs that script on a git install, so Node needs the npm install.
+
+Bun does not run it, and does not need to: Bun and Wrangler resolve to the TypeScript sources, and the type checker falls back to them when `dist/` is missing. If `aerie` is in `trustedDependencies`, Bun runs `prepare`, which finds no build tools and leaves `dist/` out; the install still works.
+
+With no `dist/`, `tsc` checks aerie's sources with your compiler options, and `skipLibCheck` does not skip them. The `tsconfig.json` that `bun init` writes works as it is. Any other needs:
+
+```jsonc
+{
+  "compilerOptions": {
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true, // the sources import each other as "./file.ts"
+    "noEmit": true,                     // required by the line above
+    "lib": ["ES2022"],                  // or later
+    "strict": true
+  }
+}
+```
+
+`exactOptionalPropertyTypes` and `noPropertyAccessFromIndexSignature` report errors inside aerie's sources, so leave them off. A Workers project made with `create-cloudflare` has to add `allowImportingTsExtensions` and raise `lib` to ES2022. An install that has `dist/` (the npm git install, or a packed tarball) reads the declarations and needs none of this.
+
+`hono`, `jose`, `jsep` and `kysely` come with aerie. Add these yourself when you import what needs them:
+
+| Import | Also install |
+|---|---|
+| `aerie/drizzle` | `drizzle-orm` |
+| `aerie/adapters/cloudflare` | `kysely-d1`, and `@cloudflare/workers-types` (or `wrangler types`) for the D1 and R2 types |
+| `aerie/adapters/node-sqlite` | `better-sqlite3`, and `@types/better-sqlite3` for its types |
+| `aerie/adapters/bun-sqlite` | nothing; `@types/bun` for the types |
+
 ## Quick start
+
+To work on aerie itself:
 
 ```bash
 bun install
 bun run test                # vitest on Node, in-memory better-sqlite3, no infra needed
 bun run test:bun            # store, validation and list suites on Bun, in-memory bun:sqlite
 bun run migrate:local       # apply migrations to local D1
-bun run dev                 # wrangler dev → http://localhost:8787
+bun run dev                 # the sample Worker in samples/worker → http://localhost:8787
+bun run build               # JavaScript and declarations in dist/
+bun run check:pack          # install the packed tarball into an empty project and import every export
 ```
+
+## Layout
+
+| Path | What is in it |
+|---|---|
+| `src/` | The library. `src/index.ts` is the `aerie` root export; it loads no config |
+| `samples/worker/` | A runnable Cloudflare Workers app: entry, config, entity files, custom routes, `wrangler.jsonc`, migration |
+| `samples/posts/` | Drizzle schema, policies and an in-process demo (`node samples/posts/demo.ts`, Node 23+) |
+
+The samples import from `../../src` so they run without a build. In your app, import from `aerie` and its subpaths.
 
 ## One file per feature
 
@@ -144,7 +196,7 @@ An adapter builds the `Platform` (database and storage) the engine runs on.
 
 | Import | Runtime | Database |
 |---|---|---|
-| `aerie/adapters/cloudflare` | Cloudflare Workers | D1, optional R2 |
+| `aerie/adapters/cloudflare` | Cloudflare Workers | D1 through `kysely-d1`, an optional peer dependency; optional R2 |
 | `aerie/adapters/node-sqlite` | Node | better-sqlite3, an optional peer dependency: install it yourself |
 | `aerie/adapters/bun-sqlite` | Bun | `bun:sqlite`, built in, no native build |
 
@@ -156,7 +208,7 @@ CRUD comes from the entities in the config. Anything else is one function per fi
 
 ```ts
 // src/routes/checkout.ts
-import { defineRoute } from "../engine/route.ts";
+import { defineRoute } from "aerie/route";
 export const checkout = defineRoute({
   method: "POST",
   path: "/checkout",
@@ -432,7 +484,7 @@ bunx drizzle-kit generate    # emits SQL migration
 bunx drizzle-kit push        # applies to D1 / SQLite / Postgres
 ```
 
-Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relations, the typed client. Same approach works against any Drizzle-supported DB. End-to-end runnable example in [`samples/posts/`](./samples/posts/).
+Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relations, the typed client. Same approach works against any Drizzle-supported DB. End-to-end runnable example in [`samples/posts/`](./samples/posts/); a Cloudflare Workers app is in [`samples/worker/`](./samples/worker/).
 
 ## Status
 

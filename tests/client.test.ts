@@ -2,7 +2,7 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { createClient } from "../src/client.ts";
-import type { DB } from "../src/config.ts";
+import type { DB } from "../samples/worker/config.ts";
 import { setup, token } from "./helpers.ts";
 
 describe("createClient", () => {

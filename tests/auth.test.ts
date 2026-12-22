@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createVerifier, type AuthErrorKind, type VerifierOpts } from "../src/engine/auth.ts";
 import { createStore } from "../src/engine/store.ts";
 import { testAuth, testToken } from "../src/testing.ts";
-import { buildConfig, type DB } from "../src/config.ts";
+import { buildConfig, type DB } from "../samples/worker/config.ts";
 import type { Cfg } from "../src/engine/types.ts";
 import { SECRET, seededPlatform, setup, bearer } from "./helpers.ts";
 
