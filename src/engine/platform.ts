@@ -13,5 +13,12 @@ export interface Storage {
 export interface Platform<DB = unknown> {
   db: Kysely<DB>;
   storage?: Storage;
+  /**
+   * "interactive": `db.transaction()` works, so `store.transaction` runs and each
+   * single write is atomic. "none" (the default): neither.
+   */
+  transactions?: "interactive" | "none";
+  /** Runs a transaction block so that a query on `db` from inside it throws, not hangs. */
+  isolate?: <T>(block: () => Promise<T>) => Promise<T>;
   // Future: queue, cache.
 }

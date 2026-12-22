@@ -8,6 +8,8 @@ export function cloudflarePlatform<DB>(d1: D1Database, r2?: R2Bucket): Platform<
   return {
     db: new Kysely<DB>({ dialect: new D1Dialect({ database: d1 }) }),
     storage: r2 ? r2Storage(r2) : undefined,
+    // D1 has no interactive transactions, and kysely-d1 throws on `begin`.
+    transactions: "none",
   };
 }
 

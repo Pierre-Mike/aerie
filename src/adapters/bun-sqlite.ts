@@ -1,15 +1,16 @@
 // Bun adapter using the built-in bun:sqlite: no native build. Runs on Bun only.
 //
-// The dialect is Kysely's own SqliteDialect (connection mutex, transactions,
+// The dialect is Kysely's own SqliteDialect, guarded (connection mutex, transactions,
 // introspection). It expects a better-sqlite3 shaped database, so all this file
 // adds is that shape over bun:sqlite.
 
 // Types only: the "bun:sqlite" declarations, without Bun's globals.
 /// <reference types="bun-types/sqlite" />
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { Kysely, SqliteDialect, type SqliteDatabase, type SqliteStatement } from "kysely";
+import { Kysely, type SqliteDatabase, type SqliteStatement } from "kysely";
 import type { Platform, Storage } from "../engine/platform.ts";
 import { memoryStorage } from "./fs-storage.ts";
+import { guardedSqlite } from "./sqlite-guard.ts";
 
 export function bunSqlitePlatform<DB>(
   file: string | ":memory:" = ":memory:",
@@ -21,8 +22,9 @@ export function bunSqlitePlatform<DB>(
   const raw = new Database(file);
   raw.run("PRAGMA journal_mode = WAL");
   raw.run("PRAGMA foreign_keys = ON");
-  const db = new Kysely<DB>({ dialect: new SqliteDialect({ database: kyselyDatabase(raw) }) });
-  return { platform: { db, storage }, raw };
+  const { dialect, isolate } = guardedSqlite({ database: kyselyDatabase(raw) });
+  const db = new Kysely<DB>({ dialect });
+  return { platform: { db, storage, transactions: "interactive", isolate }, raw };
 }
 
 /** Kysely prepares once per query and then calls exactly one of all/run/iterate. */

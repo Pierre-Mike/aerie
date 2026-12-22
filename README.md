@@ -343,6 +343,40 @@ const app = buildApp(cfg, platform, { crud: false });   // auth + custom routes 
 
 Custom route handlers and hooks get the store in their context. With `uses` it is typed and limited to those entities (see "One file per feature"). Without it, in the single-object config, cast for typed rows: `ctx.store as Store<DB>`.
 
+## Transactions
+
+When several writes must all land or none of them, run them in one block. `tx` is the store again, with the same entities, policies, validation and hooks:
+
+```ts
+const res = await store.transaction(async (tx) => {
+  const order = await tx.orders.create({ buyerId: auth.userId }, { auth });
+  if (!order.ok) return order;                       // failed Result: rolled back
+  return tx.lines.create({ orderId: order.value.id, sku: "tea" }, { auth });
+});
+if (res.ok) res.value;                               // the line; both rows are saved
+```
+
+| The block | What happens | `transaction` gives |
+|---|---|---|
+| returns a value, and every write succeeded | commit | that value |
+| returns a failed `Result` | roll back | that same `Result` |
+| throws, or a write inside it threw (even if you caught it) | roll back | rejects with the error |
+| carries on after a `create`, `update` or `delete` came back failed | roll back | rejects with `TransactionError`; its `cause` is the write's error |
+
+- A transaction commits only if every write in it succeeded. Return a failed `Result` to hand it to the caller; if you ignore it, nothing is saved and `transaction` rejects. There is no way to try a write and keep going, so check first with `get` or `list` (a failed read is fine).
+- Inside the block use `tx`, and inside a hook `ctx.store` or `ctx.platform.db`. The outer `store` and `platform.db` throw `TransactionError` there, even in a call you do not await (which then shows up as an unhandled rejection).
+- `await` every call. A block that returns while one is still running is rolled back and rejects, and `tx` throws once the block has ended.
+- Transactions do not nest, and no entity can be named `transaction`. A scoped store (`store.only(...)`) gives a `tx` with the same scope.
+
+Each single `create`, `update` and `delete` is a transaction of its own, hooks included: a throwing `afterCreate` leaves no row, a failed result undoes what a `before` hook wrote, and a hook that ignores a failed `ctx.store` write makes the whole write reject. SQLite here has one connection, so other queries wait while a transaction is open. Keep blocks and hooks short, and never call your own app over HTTP from them. Work a hook does outside the database (an email, a file) is not undone, and runs before the commit.
+
+| Adapter | `Platform.transactions` | `store.transaction` | Single writes |
+|---|---|---|---|
+| `node-sqlite`, `bun-sqlite` | `"interactive"` | works | atomic |
+| `cloudflare` (D1) | `"none"` | rejects with `TransactionError` before the block runs | not atomic: a throwing `afterCreate` leaves the row |
+
+**On D1 there is no "both or neither" yet.** D1 has atomic batches but no interactive transactions, and `kysely-d1` throws `Transactions are not supported yet.` when asked for one. Aerie does not imitate one: make the writes one by one, and undo the earlier ones yourself if a later one fails. A `Platform` you write yourself gets `"none"` unless it says `transactions: "interactive"`; with one shared connection, also give it `isolate` (see `src/adapters/sqlite-guard.ts`), or a query on the outer `db` inside a block hangs.
+
 ## Check a token
 
 ```ts
@@ -402,7 +436,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-190/190 tests green on Node, and the 93-test store, validation and list suite passes on Bun. Working today:
+223/223 tests green on Node, and the 126-test store, validation, list and transaction suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL
