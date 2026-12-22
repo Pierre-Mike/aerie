@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { buildApp } from "../src/engine/build.ts";
 import { nodeSqlitePlatform } from "../src/adapters/node-sqlite.ts";
 import type { Cfg } from "../src/engine/types.ts";
+import type { Platform } from "../src/engine/platform.ts";
 import { buildConfig, type DB } from "../src/config.ts";
 
 export const SECRET = "test-secret-32-bytes-minimum-padding-xx";
@@ -25,27 +26,12 @@ export function bearer(t: string): HeadersInit {
 
 const SEED_USER_IDS = ["alice", "bob", "u1", "admin1", "a1"] as const;
 
-/** Build the default app with seeded users. */
-export function setup(): ReturnType<typeof buildApp> {
+/** In-memory SQLite with the schema applied and users seeded. No app. */
+export function seededPlatform<DB = unknown>(seedUsers = true): Platform<DB> {
   const { platform, raw } = nodeSqlitePlatform<DB>();
   const sql = readFileSync(join(__dirname, "../migrations/0001_init.sql"), "utf8");
   raw.exec(sql);
-  for (const id of SEED_USER_IDS) {
-    raw.prepare("INSERT INTO users (id, name, email) VALUES (?, ?, ?)").run(
-      id,
-      id,
-      `${id}@example.com`,
-    );
-  }
-  return buildApp(buildConfig(SECRET), platform);
-}
-
-/** Build with a custom config (still seeds users for FK consistency). */
-export function setupWith(cfg: Cfg): ReturnType<typeof buildApp> {
-  const { platform, raw } = nodeSqlitePlatform();
-  const sql = readFileSync(join(__dirname, "../migrations/0001_init.sql"), "utf8");
-  raw.exec(sql);
-  if (cfg.entities.users) {
+  if (seedUsers) {
     for (const id of SEED_USER_IDS) {
       raw.prepare("INSERT INTO users (id, name, email) VALUES (?, ?, ?)").run(
         id,
@@ -54,5 +40,15 @@ export function setupWith(cfg: Cfg): ReturnType<typeof buildApp> {
       );
     }
   }
-  return buildApp(cfg, platform);
+  return platform;
+}
+
+/** Build the default app with seeded users. */
+export function setup(): ReturnType<typeof buildApp> {
+  return buildApp(buildConfig(SECRET), seededPlatform<DB>());
+}
+
+/** Build with a custom config (still seeds users for FK consistency). */
+export function setupWith(cfg: Cfg): ReturnType<typeof buildApp> {
+  return buildApp(cfg, seededPlatform(Boolean(cfg.entities.users)));
 }

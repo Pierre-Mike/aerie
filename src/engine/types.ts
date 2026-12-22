@@ -1,5 +1,7 @@
 // Config schema and derived types. The single source of truth for an aerie app.
 
+import type { AnyStore } from "./store.ts";
+
 export type FieldType = "string" | "int" | "bool" | "datetime" | "file";
 
 export type FieldDef =
@@ -42,7 +44,11 @@ export type RelationDef =
 
 export type HookCtx = {
   auth: Auth | null;
+  /** True when the write came from a store call with `auth: "system"` (then `auth` is null). */
+  system: boolean;
   platform: { db: unknown };
+  /** Read and write other entities without raw queries. Cast to `Store<DB>` for typed rows. */
+  store: AnyStore;
 };
 
 export type Hooks = {
@@ -85,6 +91,8 @@ export type RouteCtx<B> = {
   query: URLSearchParams;
   req: Request;
   platform: PlatformLite;
+  /** The in-process store. Cast to `Store<DB>` for typed rows. */
+  store: AnyStore;
 };
 
 /** Lightweight Platform reference for handlers — kept at type level only here. */

@@ -94,6 +94,36 @@ await c.posts.update(post.id, { title: "edited" });
 
 Types derive from your config. No codegen, no separate schema.
 
+## Use it without HTTP
+
+The engine is a store you call as plain functions. The CRUD routes are a thin adapter on top of it, so both doors share the same config, validation, relation checks and hooks.
+
+```ts
+import { createStore } from "aerie/store";
+import type { DB } from "./config";
+
+const store = createStore<DB>(cfg, platform);
+
+const res = await store.posts.create({ title: "hi", body: "x", authorId: "alice" }, { auth });
+if (!res.ok) return res.error;          // { kind: "denied" | "forbidden" | "not-found" | "invalid" | "relation-not-found", message }
+const post = res.value;                 // typed row
+
+await store.posts.get(post.id, { auth, include: ["author"] });
+await store.posts.list({ auth });
+await store.posts.update(post.id, { title: "edited" }, { auth });
+await store.posts.delete(post.id, { auth: "system" });
+```
+
+Every call says who is asking. Pass an `Auth` (or `null` for anonymous) and the entity's policies apply, exactly as on the routes. Pass `"system"` to skip policy checks from trusted code that enforces its own rules. Validation, relation checks and hooks always run. Expected failures come back as values; the store doesn't throw for them.
+
+If your rules live in your own functions, turn the generated routes off so no request can write around them:
+
+```ts
+const app = buildApp(cfg, platform, { crud: false });   // auth + custom routes only
+```
+
+Custom route handlers and hooks get the same store in their context (`ctx.store as Store<DB>` for typed rows).
+
 ## Schema & migrations (optional: Drizzle)
 
 For real migrations, point Drizzle at your config and let aerie infer fields from the same tables:
@@ -130,7 +160,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-39/39 tests green. Working today:
+59/59 tests green. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation
 - Relations — `belongsTo` (FK validation on write) + `hasMany` (`?include=` expansion on read)
@@ -139,6 +169,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 - JWT verify — HS256 shared secret or remote JWKS (Clerk / Auth0 / Better-Auth)
 - Storage — Platform.storage (R2 on CF, FS / memory on Node) + sample upload route
 - Typed client — `createClient<DB>()` derives shapes from the config
+- In-process store — `createStore<DB>()` runs the same engine without HTTP; CRUD routes optional via `buildApp(cfg, platform, { crud: false })`
 - D1 adapter (Workers) + better-sqlite3 adapter (tests / local Node)
 - Drizzle bridge — `fieldsFrom(table)` derives aerie fields from a Drizzle schema; migrations via `drizzle-kit`
 
