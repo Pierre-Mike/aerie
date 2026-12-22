@@ -124,6 +124,29 @@ const app = buildApp(cfg, platform, { crud: false });   // auth + custom routes 
 
 Custom route handlers and hooks get the same store in their context (`ctx.store as Store<DB>` for typed rows).
 
+## Check a token
+
+```ts
+import { createVerifier } from "aerie/auth";
+
+const verifyToken = createVerifier(cfg.jwt);
+const res = await verifyToken(token);
+
+if (res.ok) await store.posts.list({ auth: res.value });
+else res.error.kind; // "missing" | "malformed" | "expired" | "bad-signature" | "bad-claims"
+```
+
+Set `issuer` and `audience` in `cfg.jwt` to require a matching `iss` and `aud`. Problems with the token come back as values; other failures, such as an unreachable JWKS URL, throw. The routes use the same check and treat every failure as an anonymous caller.
+
+In tests, mint tokens without any signing code:
+
+```ts
+import { testToken, testAuth } from "aerie/testing";
+
+const t = await testToken({ sub: "alice", role: "user" }, secret);
+await store.posts.list({ auth: testAuth({ userId: "alice", role: "user" }) });
+```
+
 ## Schema & migrations (optional: Drizzle)
 
 For real migrations, point Drizzle at your config and let aerie infer fields from the same tables:

@@ -17,6 +17,14 @@
       "types": "./src/engine/store.ts",
       "default": "./src/engine/store.ts"
     },
+    "./auth": {
+      "types": "./src/engine/auth.ts",
+      "default": "./src/engine/auth.ts"
+    },
+    "./testing": {
+      "types": "./src/testing.ts",
+      "default": "./src/testing.ts"
+    },
     "./drizzle": {
       "types": "./src/engine/drizzle.ts",
       "default": "./src/engine/drizzle.ts"

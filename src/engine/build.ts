@@ -3,7 +3,7 @@
 import { Hono } from "hono";
 import type { Cfg, Vars } from "./types.ts";
 import type { Platform } from "./platform.ts";
-import { authMiddleware } from "./auth.ts";
+import { authMiddleware } from "./middleware.ts";
 import { mountCrud } from "./crud.ts";
 import { mountRoutes } from "./route.ts";
 import { createStore } from "./store.ts";

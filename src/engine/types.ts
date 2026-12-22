@@ -71,9 +71,11 @@ export type Hooks = {
 };
 
 export type Cfg = {
-  jwt:
-    | { secret: string; userIdClaim?: string; roleClaim?: string; algorithm?: "HS256" | "HS384" | "HS512" }
-    | { jwksUrl: string; userIdClaim?: string; roleClaim?: string };
+  /** `issuer` and `audience`, when set, must match the token's `iss` and `aud`. */
+  jwt: (
+    | { secret: string; algorithm?: "HS256" | "HS384" | "HS512" }
+    | { jwksUrl: string }
+  ) & { userIdClaim?: string; roleClaim?: string; issuer?: string; audience?: string };
   entities: Record<string, EntityDef>;
   routes?: readonly RouteDefAny[];
 };
