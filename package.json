@@ -165,7 +165,7 @@
   ],
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "prepare": "npm run build",
+    "prepare": "node scripts/prepare.mjs",
     "check:pack": "node scripts/check-pack.mjs",
     "dev": "wrangler dev -c samples/worker/wrangler.jsonc",
     "deploy": "wrangler deploy -c samples/worker/wrangler.jsonc",

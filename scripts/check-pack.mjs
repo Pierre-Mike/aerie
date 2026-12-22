@@ -5,7 +5,10 @@
 // In an empty temp project it installs the tarball and checks that:
 //   1. the optional peers (Drizzle, the D1 dialect, better-sqlite3) are not installed,
 //   2. every export that needs none of them imports on Node and on Bun,
-//   3. with the peers added, every export imports, and the types resolve.
+//   3. with the peers added, every export imports, and the types resolve,
+//   4. every file an export condition names is in the tarball,
+//   5. without dist/, as after a Bun git install, Bun runs the sources and the
+//      type checker reads them.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -64,21 +67,73 @@ if (root !== "buildApp, createStore, defineConfig, defineEntity, defineRoute") {
 
 // The store on bun:sqlite, with no optional peer installed.
 const smoke = `
-import { createStore, defineConfig, defineEntity } from "aerie";
+import { createStore, defineConfig, defineEntity, type DbOf } from "aerie";
 import { bunSqlitePlatform } from "aerie/adapters/bun-sqlite";
 
 const notes = defineEntity("notes", {
   fields: { text: "string" },
   policies: { create: "public", read: "public", update: "public", delete: "public" },
 });
-const { platform, raw } = bunSqlitePlatform();
+const cfg = defineConfig({ jwt: { secret: "x", userIdClaim: "sub" }, entities: [notes] });
+const { platform, raw } = bunSqlitePlatform<DbOf<typeof cfg>>();
 raw.run("CREATE TABLE notes (id TEXT PRIMARY KEY, text TEXT NOT NULL)");
-const store = createStore(defineConfig({ jwt: { secret: "x", userIdClaim: "sub" }, entities: [notes] }), platform);
+const store = createStore(cfg, platform);
 await store.notes.create({ text: "hi" }, { auth: null });
 const res = await store.notes.list({ auth: null });
-if (!res.ok || res.value.rows[0]?.text !== "hi") throw new Error("store smoke test failed");
+const text: string | undefined = res.ok ? res.value.rows[0]?.text : undefined;
+if (text !== "hi") throw new Error("store smoke test failed");
 console.log("ok   bun  creates and lists a row from the installed package");
 `;
+
+// Every file named by a condition of an export must be in the installed
+// package. Importing only follows the condition the runtime picks, so a wrong
+// "default" or "workerd" path would pass the import checks.
+function assertTargets(dir) {
+  const installed = join(dir, "node_modules", pkg.name);
+  const missing = [];
+  for (const [key, conditions] of Object.entries(pkg.exports)) {
+    for (const [condition, target] of Object.entries(conditions)) {
+      for (const file of [target].flat()) {
+        if (!existsSync(join(installed, file))) missing.push(`${key} ${condition}: ${file}`);
+      }
+    }
+  }
+  if (missing.length) fail(`exports name files that are not in the tarball:\n  ${missing.join("\n  ")}`);
+  console.log("ok   every export condition names a file in the tarball");
+}
+
+// A Bun git install has no dist/: Bun does not run `prepare`. Remove dist/ to
+// get the same package, then run and type-check the smoke script with the
+// compiler options `bun init` writes.
+function checkWithoutDist(dir) {
+  rmSync(join(dir, "node_modules", pkg.name, "dist"), { recursive: true });
+  writeFileSync(join(dir, "smoke.ts"), smoke);
+  run("bun", ["smoke.ts"], dir);
+  writeFileSync(
+    join(dir, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        lib: ["ESNext"],
+        target: "ESNext",
+        module: "Preserve",
+        moduleDetection: "force",
+        types: ["bun-types"],
+        moduleResolution: "bundler",
+        allowImportingTsExtensions: true,
+        verbatimModuleSyntax: true,
+        noEmit: true,
+        strict: true,
+        skipLibCheck: true,
+        noFallthroughCasesInSwitch: true,
+        noUncheckedIndexedAccess: true,
+        noImplicitOverride: true,
+      },
+      files: ["smoke.ts"],
+    }),
+  );
+  run("bun", ["x", "tsc", "-p", "tsconfig.json"], dir);
+  console.log("ok   without dist/: bun runs the sources and the types resolve to them");
+}
 
 function importAll(dir, specifiers) {
   writeFileSync(join(dir, "import.mjs"), importer);
@@ -139,6 +194,7 @@ try {
   const withBun = project("bun-consumer");
   run("bun", ["add", tarball], withBun);
   assertNoPeers(withBun, "bun add");
+  assertTargets(withBun);
 
   const consumer = project("consumer");
   run("npm", [...install, tarball], consumer);
@@ -146,8 +202,8 @@ try {
 
   console.log("\n# without the optional peers");
   importAll(consumer, exportsList.filter((s) => !needsPeer.includes(s)));
-  writeFileSync(join(consumer, "smoke.mjs"), smoke);
-  run("bun", ["smoke.mjs"], consumer);
+  writeFileSync(join(consumer, "smoke.ts"), smoke);
+  run("bun", ["smoke.ts"], consumer);
 
   console.log("\n# with the optional peers");
   const dev = (name) => `${name}@${pkg.devDependencies[name]}`;
@@ -162,6 +218,10 @@ try {
   );
   importAll(consumer, exportsList);
   typeCheck(consumer);
+
+  console.log("\n# without dist/, as after a Bun git install");
+  run("bun", ["add", "-d", dev("typescript"), dev("bun-types")], withBun);
+  checkWithoutDist(withBun);
 
   console.log("\npack check passed");
 } finally {

@@ -54,7 +54,23 @@ npm install github:Pierre-Mike/aerie#<tag-or-commit>
 
 `dist/` (JavaScript and type declarations) is not in git. The `prepare` script builds it, and npm runs that script on a git install, so Node needs the npm install.
 
-Bun does not run it, and does not need to: Bun and Wrangler resolve to the TypeScript sources, and the type checker falls back to them when `dist/` is missing. That fallback needs `"moduleResolution": "Bundler"`, `"allowImportingTsExtensions": true` and `"noEmit": true`, which `bun init` sets. Do not add `aerie` to `trustedDependencies`: Bun would run `prepare` without the build tools and the install would fail.
+Bun does not run it, and does not need to: Bun and Wrangler resolve to the TypeScript sources, and the type checker falls back to them when `dist/` is missing. If `aerie` is in `trustedDependencies`, Bun runs `prepare`, which finds no build tools and leaves `dist/` out; the install still works.
+
+With no `dist/`, `tsc` checks aerie's sources with your compiler options, and `skipLibCheck` does not skip them. The `tsconfig.json` that `bun init` writes works as it is. Any other needs:
+
+```jsonc
+{
+  "compilerOptions": {
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true, // the sources import each other as "./file.ts"
+    "noEmit": true,                     // required by the line above
+    "lib": ["ES2022"],                  // or later
+    "strict": true
+  }
+}
+```
+
+`exactOptionalPropertyTypes` and `noPropertyAccessFromIndexSignature` report errors inside aerie's sources, so leave them off. A Workers project made with `create-cloudflare` has to add `allowImportingTsExtensions` and raise `lib` to ES2022. An install that has `dist/` (the npm git install, or a packed tarball) reads the declarations and needs none of this.
 
 `hono`, `jose`, `jsep` and `kysely` come with aerie. Add these yourself when you import what needs them:
 
