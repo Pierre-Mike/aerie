@@ -198,7 +198,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-74/74 tests green. Working today:
+110/110 tests green on Node, and the 27-test store suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation
 - Relations — `belongsTo` (FK validation on write) + `hasMany` (`?include=` expansion on read)
