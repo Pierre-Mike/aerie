@@ -343,6 +343,39 @@ const app = buildApp(cfg, platform, { crud: false });   // auth + custom routes 
 
 Custom route handlers and hooks get the store in their context. With `uses` it is typed and limited to those entities (see "One file per feature"). Without it, in the single-object config, cast for typed rows: `ctx.store as Store<DB>`.
 
+## Transactions
+
+When several writes must all land or none of them, run them in one block. `tx` is the store again, with the same entities, policies, validation and hooks:
+
+```ts
+const res = await store.transaction(async (tx) => {
+  const order = await tx.orders.create({ buyerId: auth.userId }, { auth });
+  if (!order.ok) return order;                       // failed Result: rolled back
+  return tx.lines.create({ orderId: order.value.id, sku: "tea" }, { auth });
+});
+if (res.ok) res.value;                               // the line; both rows are saved
+```
+
+| The block | What happens | `transaction` gives |
+|---|---|---|
+| returns a value | commit | that value |
+| returns a failed `Result` | roll back | that same `Result` |
+| throws, or a write inside it threw (even if you caught it) | roll back | rejects with the error |
+
+- Check each result. Only the returned value is looked at: a failed `Result` you ignore, or one inside an array or object, does not roll back.
+- Inside the block use `tx`, and inside a hook `ctx.store` or `ctx.platform.db`. The outer `store` and `platform.db` throw `TransactionError` there.
+- `await` every call. A block that returns while one is still running is rolled back and rejects, and `tx` throws once the block has ended.
+- Transactions do not nest, and no entity can be named `transaction`. A scoped store (`store.only(...)`) gives a `tx` with the same scope.
+
+Each single `create`, `update` and `delete` is a transaction of its own, hooks included: a throwing `afterCreate` leaves no row, and a failed result undoes what a `before` hook wrote. SQLite here has one connection, so other queries wait while a transaction is open. Keep blocks and hooks short, and never call your own app over HTTP from them. Work a hook does outside the database (an email, a file) is not undone, and runs before the commit.
+
+| Adapter | `Platform.transactions` | `store.transaction` | Single writes |
+|---|---|---|---|
+| `node-sqlite`, `bun-sqlite` | `"interactive"` | works | atomic |
+| `cloudflare` (D1) | `"none"` | rejects with `TransactionError` before the block runs | not atomic: a throwing `afterCreate` leaves the row |
+
+D1 has atomic batches but no interactive transactions, and `kysely-d1` throws `Transactions are not supported yet.` when asked for one. Aerie does not imitate one. A `Platform` you write yourself gets `"none"` unless it says `transactions: "interactive"`; with one shared connection, also give it `isolate` (see `src/adapters/sqlite-guard.ts`), or a query on the outer `db` inside a block hangs.
+
 ## Check a token
 
 ```ts
@@ -402,7 +435,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-190/190 tests green on Node, and the 93-test store, validation and list suite passes on Bun. Working today:
+213/213 tests green on Node, and the 116-test store, validation, list and transaction suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL
