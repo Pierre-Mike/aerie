@@ -12,10 +12,16 @@ import type { Store } from "./store.ts";
 type Fields = Record<string, FieldDef>;
 
 /** An entity with its name, as `defineEntity` returns it. */
-export type Entity<N extends string = string, F extends Fields = Fields> = Omit<
-  EntityDef,
-  "fields" | "hooks"
-> & { name: N; fields: F; hooks?: Hooks<any> };
+export type Entity<
+  N extends string = string,
+  F extends Fields = Fields,
+  T extends boolean = boolean,
+> = Omit<EntityDef, "fields" | "hooks" | "timestamps"> & {
+  name: N;
+  fields: F;
+  hooks?: Hooks<any>;
+  timestamps?: T;
+};
 
 /** The DB type of a list of entities: row types keyed by entity name. */
 export type DbOfList<E extends readonly Entity[]> = {
@@ -27,22 +33,27 @@ export type EntityConfig<E extends readonly Entity[]> = Omit<Cfg, "entities"> & 
 };
 
 /** What an entity's hooks see: the entity itself plus whatever it `uses`. */
-type HookStore<N extends string, F extends Fields, U extends readonly Entity[]> = Store<
-  DbOfList<U> & { [K in N]: RowOf<Entity<K, F>> }
->;
+type HookStore<
+  N extends string,
+  F extends Fields,
+  U extends readonly Entity[],
+  T extends boolean,
+> = Store<DbOfList<U> & { [K in N]: RowOf<Entity<K, F, T>> }>;
 
 export function defineEntity<
   N extends string,
   F extends Fields,
   const U extends readonly Entity[] = [],
+  T extends boolean = false,
 >(
   name: N,
-  def: Omit<EntityDef, "fields" | "hooks" | "uses"> & {
+  def: Omit<EntityDef, "fields" | "hooks" | "uses" | "timestamps"> & {
     fields: F;
     uses?: U;
-    hooks?: Hooks<HookStore<N, F, U>>;
+    hooks?: Hooks<HookStore<N, F, U, T>>;
+    timestamps?: T;
   },
-): Entity<N, F> {
+): Entity<N, F, T> {
   return { ...def, name, uses: def.uses ?? [] };
 }
 

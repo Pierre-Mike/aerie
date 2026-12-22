@@ -7,6 +7,8 @@ import { buildConfig, type DB } from "./config.ts";
 export { createStore } from "./engine/store.ts";
 export { defineConfig, defineEntity } from "./engine/entity.ts";
 export type { DbOfList, Entity, EntityConfig } from "./engine/entity.ts";
+export type { InputOf } from "./engine/types.ts";
+export type { FieldProblem } from "./engine/validate.ts";
 export type {
   AnyStore,
   EntityStore,

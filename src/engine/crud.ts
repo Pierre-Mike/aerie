@@ -16,9 +16,11 @@ const STATUS = {
   "not-found": 404,
   invalid: 400,
   "relation-not-found": 400,
+  conflict: 409,
 } as const;
 
-const fail = (c: Ctx, error: StoreError) => c.json({ error: error.message }, STATUS[error.kind]);
+const fail = (c: Ctx, { kind, message, fields }: StoreError) =>
+  c.json({ error: message, ...(fields && { fields }) }, STATUS[kind]);
 
 function parseIncludes(c: Ctx): string[] {
   const include = new URL(c.req.url).searchParams.get("include");

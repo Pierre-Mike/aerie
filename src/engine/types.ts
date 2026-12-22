@@ -35,6 +35,11 @@ export type EntityDef = {
    * and these only; when unset, hooks get every entity.
    */
   uses?: readonly { name: string }[];
+  /**
+   * Fill `createdAt` and `updatedAt` (ISO 8601 strings) on writes. The table
+   * must have both columns. Values sent by a caller are ignored.
+   */
+  timestamps?: boolean;
 };
 
 /**
@@ -139,13 +144,52 @@ type TsType<T extends FieldType> = T extends "string"
     ? number
     : T extends "bool"
       ? boolean
-      : T extends "datetime"
+      : T extends "datetime" | "file"
         ? string
         : never;
 
-export type RowOf<E extends EntityDef> = { id: string } & {
-  [K in keyof E["fields"]]: TsType<ResolveType<E["fields"][K]>>;
+type FieldValue<F> = TsType<ResolveType<F> & FieldType>;
+
+// Phantom keys on a row type, never present at run time. They let `InputOf`
+// tell which columns a caller may leave out (`default`) or never sends
+// (`timestamps`).
+declare const defaulted: unique symbol;
+declare const managed: unique symbol;
+
+type OptionalKeys<F> = {
+  [K in keyof F]: [F[K]] extends [{ required: false }] ? K : never;
+}[keyof F];
+type DefaultedKeys<F> = {
+  [K in keyof F]: [F[K]] extends [{ default: {} | null }] ? K : never;
+}[keyof F];
+
+type Columns<F> = { [K in keyof F as K extends OptionalKeys<F> ? never : K]: FieldValue<F[K]> } & {
+  // Optional columns may be left out on create, and read back as null.
+  [K in keyof F as K extends OptionalKeys<F> ? K : never]?: FieldValue<F[K]> | null;
 };
+
+type Timestamps<E> = E extends { timestamps?: infer T }
+  ? [T] extends [true]
+    ? { createdAt: string; updatedAt: string; readonly [managed]?: "createdAt" | "updatedAt" }
+    : unknown
+  : unknown;
+
+type Defaults<K> = [K] extends [never] ? unknown : { readonly [defaulted]?: K };
+
+type Flat<T> = { [K in keyof T]: T[K] };
+
+export type RowOf<E extends EntityDef> = Flat<
+  { id: string } & Columns<E["fields"]> & Timestamps<E> & Defaults<DefaultedKeys<E["fields"]>>
+>;
+
+type Marked<R, S extends symbol> = S extends keyof R ? Extract<R[S], keyof R> : never;
+
+/** What `create` takes for a row type: no `id` or timestamps, defaulted columns optional. */
+export type InputOf<R> = Omit<
+  R,
+  "id" | typeof defaulted | typeof managed | Marked<R, typeof defaulted> | Marked<R, typeof managed>
+> &
+  Partial<Pick<R, Marked<R, typeof defaulted>>>;
 
 // Map an entire config to its DB type — used by Kysely.
 export type DbOf<C extends Cfg> = {

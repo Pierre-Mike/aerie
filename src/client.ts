@@ -8,11 +8,13 @@
 //   const post = await c.posts.create({ title: "hi", body: "x", authorId: "alice" });
 //                                       // ^ typed body, typed return
 
+import type { InputOf } from "./engine/types.ts";
+
 export type EntityClient<R extends Record<string, unknown>> = {
   list: (opts?: { include?: string[] }) => Promise<R[]>;
   get: (id: string, opts?: { include?: string[] }) => Promise<R | null>;
-  create: (body: Omit<R, "id">) => Promise<R>;
-  update: (id: string, patch: Partial<Omit<R, "id">>) => Promise<R>;
+  create: (body: InputOf<R>) => Promise<R>;
+  update: (id: string, patch: Partial<InputOf<R>>) => Promise<R>;
   delete: (id: string) => Promise<void>;
 };
 
