@@ -1,4 +1,4 @@
-// The store suites (store, validation, list) on bun:sqlite. Run with `bun test` (bunfig.toml points it
+// The store suites (store, validation, list, list-fuzz) on bun:sqlite. Run with `bun test` (bunfig.toml points it
 // here). vitest does not see this file: it only includes *.test.ts.
 //
 // Those files run unchanged: bun maps its "vitest" import to
@@ -20,6 +20,7 @@ mock.module("../../src/adapters/node-sqlite.ts", () => ({
 await import("../store.test.ts");
 await import("../validation.test.ts");
 await import("../list.test.ts");
+await import("../list-fuzz.test.ts");
 
 describe("bun:sqlite adapter", () => {
   type T = { parent: { id: string }; child: { id: string; parentId: string } };

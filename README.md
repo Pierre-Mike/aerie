@@ -226,7 +226,7 @@ On the routes the same options are query parameters, and the body is `{ "rows": 
 GET /api/orders?where[status]=paid&where[total][gte]=100&orderBy=-createdAt&limit=20
 GET /api/orders?where[buyerId][in]=alice&where[buyerId][in]=bob&include=buyer&cursor=WyJp...
 GET /api/orders?where[note][null]=true          # the field is not set
-GET /api/orders?where[buyerId][none]=true       # an empty `in`: no rows
+GET /api/orders?where[buyerId][none]=true       # an empty `in`: no rows (only `true`, and not beside `in`)
 ```
 
 Values are converted by field type (`int`, and `true` / `false` for `bool`). Parameters the route does not know are ignored; anything starting with `where[` that it cannot read is a 400. The typed client takes the same options and writes these parameters.
@@ -238,7 +238,7 @@ A `read` rule of these shapes becomes part of the query, with every value bound 
 - `row.<field> <op> auth.<path>` or `row.<field> <op> <literal>`, either way round, with `==`, `!=`, `<`, `<=`, `>`, `>=`
 - `&&` and `||` of those, including parts that only read `auth`, such as `auth.role == 'admin' || row.ownerId == auth.userId`
 
-Any other rule is checked in memory: the table is read in batches until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
+Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
 
 ## Validation
 
@@ -402,7 +402,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-181/181 tests green on Node, and the 84-test store, validation and list suite passes on Bun. Working today:
+190/190 tests green on Node, and the 93-test store, validation and list suite passes on Bun. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL

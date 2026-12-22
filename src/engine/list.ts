@@ -8,8 +8,13 @@ type Row = Record<string, unknown>;
 type DynDb = Kysely<Record<string, Row>>;
 type Eb = ExpressionBuilder<any, any>;
 
-/** Rows read at a time when a rule has to be checked in memory. */
+/**
+ * Rows read at a time when a rule has to be checked in memory. Each batch that
+ * does not fill the page doubles the next one, up to SCAN_MAX, so a rule that
+ * allows few rows costs a handful of queries, not one per hundred rows.
+ */
 const SCAN_BATCH = 100;
+const SCAN_MAX = 10_000;
 
 /**
  * `column in (...)` with the whole list bound as one JSON parameter, so a long
@@ -78,7 +83,7 @@ export type PageSource = {
 export async function fetchPage(source: PageSource, list: ParsedList): Promise<Page<Row>> {
   const { db, table, rule, allowed, scans, decode } = source;
   const { sort, limit } = list;
-  const take = scans ? Math.max(limit + 1, SCAN_BATCH) : limit + 1;
+  let take = scans ? Math.max(limit + 1, SCAN_BATCH) : limit + 1;
   const found: { row: Row; position: Position }[] = [];
   let after = list.after;
 
@@ -92,6 +97,7 @@ export async function fetchPage(source: PageSource, list: ParsedList): Promise<P
       if (found.length > limit) break;
     }
     if (batch.length < take) break;
+    if (scans) take = Math.min(take * 2, SCAN_MAX);
   }
 
   const page = found.slice(0, limit);

@@ -3,7 +3,8 @@
 //   ?where[title]=hi            equality
 //   ?where[price][gt]=10        gt, gte, lt, lte
 //   ?where[id][in]=a&where[id][in]=b
-//   ?where[id][none]=true       an empty `in` list: matches nothing
+//   ?where[id][none]=true       an empty `in` list: matches nothing. Only
+//                               `true`, and not beside `in`; else it is invalid
 //   ?where[note][null]=true     the field is not set
 //   ?orderBy=-createdAt&limit=20&cursor=...
 //
@@ -56,7 +57,8 @@ function filterFor(ops: Map<string, string[]>, type: FieldType | undefined): unk
     return [...ops.values()].flat();
   }
   const filter = [...ops].map(([op, values]) => {
-    if (op === "none") return ["in", []];
+    // Anything else is passed on as `none`, which the store names as unknown.
+    if (op === "none" && values.join() === "true" && !ops.has("in")) return ["in", []];
     const converted = values.map((v) => coerce(type, v));
     if (op === "in") return ["in", converted];
     return [op, converted.length === 1 ? converted[0] : converted];
