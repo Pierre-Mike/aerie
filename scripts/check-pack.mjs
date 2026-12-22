@@ -8,7 +8,8 @@
 //   3. with the peers added, every export imports, and the types resolve,
 //   4. every file an export condition names is in the tarball,
 //   5. without dist/, as after a Bun git install, Bun runs the sources and the
-//      type checker reads them.
+//      type checker reads them,
+//   6. the test kit makes a store on each runtime's own SQLite, and llms.txt ships.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -85,6 +86,24 @@ if (text !== "hi") throw new Error("store smoke test failed");
 console.log("ok   bun  creates and lists a row from the installed package");
 `;
 
+// The test kit, on bun:sqlite with no optional peer, and on Node with
+// better-sqlite3. The row type check holds with or without dist/.
+const kit = `
+import { defineConfig, defineEntity } from "aerie";
+import { seed, testStore } from "aerie/testing";
+
+const notes = defineEntity("notes", {
+  fields: { text: "string" },
+  policies: { create: "public", read: "public", update: "public", delete: "public" },
+});
+const { store } = await testStore(defineConfig({ jwt: { secret: "x" }, entities: [notes] }));
+const made = await seed(store, { notes: [{ text: "hi" }] });
+const text: string | undefined = made.notes[0]?.text;
+const res = await store.notes.list({ auth: null });
+if (!res.ok || res.value.rows[0]?.text !== text) throw new Error("test kit smoke test failed");
+console.log("ok   testStore creates tables and seeds a row");
+`;
+
 // Every file named by a condition of an export must be in the installed
 // package. Importing only follows the condition the runtime picks, so a wrong
 // "default" or "workerd" path would pass the import checks.
@@ -128,9 +147,11 @@ function checkWithoutDist(dir) {
         noUncheckedIndexedAccess: true,
         noImplicitOverride: true,
       },
-      files: ["smoke.ts"],
+      files: ["smoke.ts", "kit.ts"],
     }),
   );
+  writeFileSync(join(dir, "kit.ts"), kit);
+  run("bun", ["kit.ts"], dir);
   run("bun", ["x", "tsc", "-p", "tsconfig.json"], dir);
   console.log("ok   without dist/: bun runs the sources and the types resolve to them");
 }
@@ -195,6 +216,8 @@ try {
   run("bun", ["add", tarball], withBun);
   assertNoPeers(withBun, "bun add");
   assertTargets(withBun);
+  if (!existsSync(join(withBun, "node_modules", pkg.name, "llms.txt"))) fail("llms.txt is not in the tarball");
+  console.log("ok   the tarball holds llms.txt");
 
   const consumer = project("consumer");
   run("npm", [...install, tarball], consumer);
@@ -204,6 +227,8 @@ try {
   importAll(consumer, exportsList.filter((s) => !needsPeer.includes(s)));
   writeFileSync(join(consumer, "smoke.ts"), smoke);
   run("bun", ["smoke.ts"], consumer);
+  writeFileSync(join(consumer, "kit.ts"), kit);
+  run("bun", ["kit.ts"], consumer);
 
   console.log("\n# with the optional peers");
   const dev = (name) => `${name}@${pkg.devDependencies[name]}`;
@@ -217,6 +242,9 @@ try {
     consumer,
   );
   importAll(consumer, exportsList);
+  // Node runs the plain JavaScript of the kit: the same file without its type.
+  writeFileSync(join(consumer, "kit.mjs"), kit.replace(": string | undefined", ""));
+  run("node", ["kit.mjs"], consumer);
   typeCheck(consumer);
 
   console.log("\n# without dist/, as after a Bun git install");
