@@ -60,7 +60,7 @@ for (const specifier of specifiers) {
   console.log("ok   " + runtime + " imports " + specifier + " (" + file + ")");
 }
 const root = Object.keys(await import("aerie")).sort().join(", ");
-if (root !== "buildApp, createStore, defineConfig, defineEntity, defineRoute") {
+if (root !== "TransactionError, buildApp, createStore, defineConfig, defineEntity, defineRoute") {
   throw new Error("unexpected root exports: " + root);
 }
 `;

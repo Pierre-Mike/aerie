@@ -10,6 +10,7 @@
 - Entity files: `defineEntity`, `defineConfig`, and stores scoped with `only()` or a route's `uses`.
 - Every write is validated, with per-field errors, defaults and timestamps. Unique and not-null failures come back as `conflict` and `invalid`.
 - `list` takes `where`, `orderBy`, `limit` and `cursor`, on the store, the routes and the typed client.
+- `store.transaction(async (tx) => ...)` on the SQLite adapters: every write in the block lands or none does. Each single `create`, `update` and `delete` is atomic with its hooks. On D1 `transaction` rejects with `TransactionError`.
 - A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
 - CI: type check, tests on Node and on Bun, and a check that installs the packed tarball.
 

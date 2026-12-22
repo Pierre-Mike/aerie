@@ -1,7 +1,7 @@
 // The `aerie` package root: library code only. It loads no config, routes or
 // adapter; a runnable app that uses it is in samples/worker/.
 
-export { createStore } from "./engine/store.ts";
+export { createStore, TransactionError } from "./engine/store.ts";
 export { buildApp } from "./engine/build.ts";
 export type { BuildOpts } from "./engine/build.ts";
 export { defineRoute } from "./engine/route.ts";
@@ -44,5 +44,6 @@ export type {
   StoreListOpts,
   StoreOpts,
   StoreReadOpts,
+  TxStore,
   Where,
 } from "./engine/store.ts";
