@@ -12,11 +12,13 @@ import { spawnSync } from "node:child_process";
 import { Database } from "bun:sqlite";
 import { sql } from "kysely";
 import { bunSqlitePlatform } from "../../src/adapters/bun-sqlite.ts";
+import { uniqueConflict } from "../../src/engine/conflict.ts";
 
 mock.module("../../src/adapters/node-sqlite.ts", () => ({
   nodeSqlitePlatform: bunSqlitePlatform,
 }));
 await import("../store.test.ts");
+await import("../validation.test.ts");
 
 describe("bun:sqlite adapter", () => {
   type T = { parent: { id: string }; child: { id: string; parentId: string } };
@@ -33,6 +35,16 @@ describe("bun:sqlite adapter", () => {
   it("is what the store suite above ran on", async () => {
     const { nodeSqlitePlatform } = await import("../../src/adapters/node-sqlite.ts");
     expect((nodeSqlitePlatform().raw as unknown) instanceof Database).toBe(true);
+  });
+
+  it("a unique failure from bun:sqlite is recognised by the store's check", async () => {
+    const { db } = tables();
+    await db.insertInto("parent").values({ id: "p" }).execute();
+    const error = await db.insertInto("parent").values({ id: "p" }).execute().catch((e) => e);
+    expect(uniqueConflict(error)).toEqual({
+      message: "already taken: id",
+      fields: [{ name: "id", problem: "already taken" }],
+    });
   });
 
   it("enforces foreign keys", async () => {
