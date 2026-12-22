@@ -17,6 +17,10 @@
       "types": "./src/engine/store.ts",
       "default": "./src/engine/store.ts"
     },
+    "./entity": {
+      "types": "./src/engine/entity.ts",
+      "default": "./src/engine/entity.ts"
+    },
     "./drizzle": {
       "types": "./src/engine/drizzle.ts",
       "default": "./src/engine/drizzle.ts"
