@@ -10,12 +10,14 @@ const ALLOWED_BINARY = new Set(["==", "===", "!=", "!==", "<", "<=", ">", ">=", 
 const ALLOWED_LOGICAL = new Set(["&&", "||"]);
 const ALLOWED_UNARY = new Set(["!"]);
 
+export const parse = (rule: string): jsep.Expression => jsep(rule);
+
 export function compile(rule: string): (scope: EvalScope) => unknown {
-  const ast = jsep(rule);
+  const ast = parse(rule);
   return (scope) => evalNode(ast, scope);
 }
 
-function evalNode(node: jsep.Expression, scope: EvalScope): unknown {
+export function evalNode(node: jsep.Expression, scope: EvalScope): unknown {
   switch (node.type) {
     case "Literal":
       return (node as jsep.Literal).value;
