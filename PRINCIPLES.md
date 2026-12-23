@@ -8,8 +8,8 @@ We measured that once, on the database module: 8 of 8 trial runs built a correct
 
 | Module | What it does | Where it stands |
 |---|---|---|
-| `aerie/db` | Entities, rules, CRUD, transactions | On main, imported from `aerie` today |
-| `aerie/storage` | Put, get, list, signed URLs | Being built. Main has a first `Storage` contract in `src/engine/platform.ts` |
+| `aerie/db` | Entities, rules, CRUD, transactions | On main, also imported from `aerie` |
+| `aerie/storage` | Put, get, list, signed URLs | On main. R2 signed URLs are not yet verified on a real Cloudflare account |
 
 More modules may follow. With one way of doing everything, a person or a model who has learned one module already knows the next, and what we improve in one we carry to the others.
 
@@ -21,7 +21,7 @@ A module has a small surface and hides a lot. The caller never needs to know wha
 
 ### 2. One shape for every module
 
-Each module is a small contract, swappable adapters behind it, and a shared test kit that runs the same tests against every adapter. The database contract is `Platform` in `src/engine/platform.ts`. Its adapters are in `src/adapters/`: SQLite on Node or Bun, and Cloudflare D1. Storage follows the same shape with memory, disk and R2. `tests/bun/store.spec.ts` and `tests/d1/store.spec.ts` run the store test files unchanged with the adapter swapped.
+Each module is a small contract, swappable adapters behind it, and a shared test kit that runs the same tests against every adapter. The database contract is `Platform` in `src/engine/platform.ts`. Its adapters are in `src/adapters/`: SQLite on Node or Bun, and Cloudflare D1. Storage follows the same shape: the contract in `src/storage/storage.ts`, adapters for memory, disk and R2, and one suite, `tests/storage-contract.ts`, run on all three. `tests/bun/store.spec.ts` and `tests/d1/store.spec.ts` run the store test files unchanged with the adapter swapped.
 
 Feature code never knows which adapter it runs on. A behaviour that differs between adapters is a bug, or it is written down in one table. For the database, the known differences are listed today under "Transactions on D1" in the [README](./README.md).
 
@@ -42,7 +42,7 @@ A call returns `{ ok: true, value }` or `{ ok: false, error }`. The error has on
 
 ### 6. Scoped by default
 
-A feature gets only what it owns. `store.only("orders")` is a store with the `orders` table and nothing else, and an entity's hooks see only that entity plus the ones it lists in `uses`. Storage gets the same idea as `scope(prefix)`, which is being built: a feature sees its own key prefix.
+A feature gets only what it owns. `store.only("orders")` is a store with the `orders` table and nothing else, and an entity's hooks see only that entity plus the ones it lists in `uses`. Storage has the same idea as `scope(prefix)`: a feature sees its own key prefix.
 
 ### 7. Modules stay independent
 

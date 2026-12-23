@@ -3,7 +3,7 @@
 import Database from "better-sqlite3";
 import { Kysely } from "kysely";
 import type { Platform, Storage } from "../engine/platform.ts";
-import { memoryStorage } from "./fs-storage.ts";
+import { memoryStorage } from "../storage/memory.ts";
 import { guardedSqlite } from "./sqlite-guard.ts";
 
 export function nodeSqlitePlatform<DB>(

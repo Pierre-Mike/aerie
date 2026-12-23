@@ -15,6 +15,46 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./db": {
+      "types": [
+        "./dist/db.d.ts",
+        "./src/db.ts"
+      ],
+      "bun": "./src/db.ts",
+      "workerd": "./src/db.ts",
+      "import": "./dist/db.js",
+      "default": "./dist/db.js"
+    },
+    "./storage": {
+      "types": [
+        "./dist/storage/index.d.ts",
+        "./src/storage/index.ts"
+      ],
+      "bun": "./src/storage/index.ts",
+      "workerd": "./src/storage/index.ts",
+      "import": "./dist/storage/index.js",
+      "default": "./dist/storage/index.js"
+    },
+    "./storage/fs": {
+      "types": [
+        "./dist/storage/fs.d.ts",
+        "./src/storage/fs.ts"
+      ],
+      "bun": "./src/storage/fs.ts",
+      "workerd": "./src/storage/fs.ts",
+      "import": "./dist/storage/fs.js",
+      "default": "./dist/storage/fs.js"
+    },
+    "./storage/r2": {
+      "types": [
+        "./dist/storage/r2.d.ts",
+        "./src/storage/r2.ts"
+      ],
+      "bun": "./src/storage/r2.ts",
+      "workerd": "./src/storage/r2.ts",
+      "import": "./dist/storage/r2.js",
+      "default": "./dist/storage/r2.js"
+    },
     "./client": {
       "types": [
         "./dist/client.d.ts",

@@ -192,9 +192,39 @@ Each name is listed once, under the first module below that exports it.
 - `aerie/client`: `createClient` (typed HTTP client), `ClientError`, `Client`, `ClientOpts`, `EntityClient`
 - `aerie/route`: `mountRoutes` (`defineRoute` from the root makes a custom route for `cfg.routes`)
 - `aerie/engine`: `App`
-- also the same names again: `aerie/store`, `aerie/entity`, `aerie/platform`
+- `aerie/storage`: `memoryStorage`, `MemoryStorageOpts`, `storageHandler`, `StorageError`, `StorageErrorKind`,
+  `StorageResult`, `StorageOpts`, `PutBody`, `PutOpts`, `FileSummary`, `FileInfo`, `StoredFile`, `ListOpts`, `FilePage`,
+  `SignUploadOpts`, `SignedUpload`, `SignDownloadOpts`, `SignedDownload`
+- `aerie/storage/fs`: `fsStorage`, `FsStorageOpts`
+- `aerie/storage/r2`: `r2Storage`, `R2StorageOpts`, `R2SigningOpts`
+- also the same names again: `aerie/store`, `aerie/entity`, `aerie/platform`, `aerie/db`, `aerie/adapters/fs-storage`
 - `aerie/drizzle`: `fieldsFrom` (fields from a Drizzle table; needs `drizzle-orm`)
 - `aerie/adapters/bun-sqlite`: `bunSqlitePlatform`
 - `aerie/adapters/node-sqlite`: `nodeSqlitePlatform`
 - `aerie/adapters/cloudflare`: `cloudflarePlatform` (D1 and R2; needs `kysely-d1`)
-- `aerie/adapters/fs-storage`: `fsStorage`, `memoryStorage`
+
+## Storage
+
+Files are separate from the database: a `file` field is just a key, deleting a row deletes no file, and the app cleans
+up (say in `afterDelete`, `ctx.platform.storage?.delete(key)`). User files move by signed URL, not through the server:
+
+```ts
+// file: files.ts
+import { memoryStorage } from "aerie/storage"; // or r2Storage (aerie/storage/r2), fsStorage (aerie/storage/fs)
+const files = memoryStorage({ maxBytes: 10_000_000 }).scope("users/ann"); // a scope cannot reach outside its prefix
+export const up = await files.signUpload("cv", { contentType: "application/pdf" }); // check up.ok, then send up.value to the client
+// client: const { url, method, headers } = up.value; await fetch(url, { method, headers, body: file });
+export const info = await files.head("cv"); // after the client's PUT. `not-found`: not sent yet. Else check info.value.size
+export const down = await files.signDownload("cv", { downloadName: "cv.pdf" }); // client: GET down.value.url
+```
+
+| Every call returns a result, like the store | Success value |
+|---|---|
+| `signUpload(key, { contentType?, size?, maxBytes?, expiresIn? })`, `signDownload(key, { downloadName?, expiresIn? })` | `{ url, expiresAt }`; upload adds `method`, `headers` |
+| `put(key, body, { contentType?, metadata? })`, `delete(key)` | `{ key, size, contentType? }`, `undefined` |
+| `get(key)`, `head(key)` | `{ key, size, contentType?, metadata }`; `get` adds `bytes()`, `text()`, `stream()`, read once |
+| `list({ prefix?, cursor?, limit? })` | `{ items, nextCursor }`, limit 1 to 200, default 50 |
+
+- Storage error kinds: `invalid-key`, `invalid`, `not-found`, `too-large`, `signing-not-configured`, `backend`.
+- On an error: a bad key or option is the caller's to fix (400), a missing file is 404, too large is 413, and the last two kinds are the server's (500): give the adapter its signing values, or try again. `error.message` says what to change.
+- Memory and disk URLs are served by `storageHandler(storage)`, mounted at `baseUrl`. R2 cannot cap a signed upload: sign an exact `size`, or check `head` and delete what is too big. A key has no `..`, `//`, leading `/` or backslash.

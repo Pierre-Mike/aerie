@@ -12,12 +12,14 @@
 //   6. the test kit makes a store on each runtime's own SQLite, and llms.txt ships,
 //   7. without dist/ the sources type-check under strict compiler options, in a
 //      Node and Bun project and in a Workers project with no Node types.
+//   8. `aerie/storage` bundles without the database side or any Node module.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -123,6 +125,24 @@ function assertTargets(dir) {
   console.log("ok   every export condition names a file in the tarball");
 }
 
+async function assertStorageAlone(dir) {
+  const result = await build({
+    stdin: { contents: 'export * from "aerie/storage";', resolveDir: dir },
+    bundle: true,
+    format: "esm",
+    platform: "neutral", // a node: import would fail to resolve
+    minify: true,
+    metafile: true,
+    write: false,
+    absWorkingDir: dir,
+  });
+  const other = Object.keys(result.metafile.inputs).filter(
+    (file) => file !== "<stdin>" && !file.includes("node_modules/aerie/dist/storage/"),
+  );
+  if (other.length) fail(`aerie/storage pulls in ${other.join(", ")}`);
+  console.log(`ok   aerie/storage bundles alone (${result.outputFiles[0].contents.byteLength} bytes minified)`);
+}
+
 // A Bun git install has no dist/: Bun does not run `prepare`. Remove dist/ to
 // get the same package, then run and type-check the smoke script with the
 // compiler options `bun init` writes.
@@ -186,7 +206,7 @@ const strictOptions = {
 };
 
 // Exports a Worker has no use for: they need Node or Bun.
-const notOnWorkers = ["aerie/adapters/bun-sqlite", "aerie/adapters/node-sqlite", "aerie/adapters/fs-storage"];
+const notOnWorkers = ["aerie/adapters/bun-sqlite", "aerie/adapters/node-sqlite", "aerie/adapters/fs-storage", "aerie/storage/fs"];
 
 function strictCheck(dir, specifiers, options, label) {
   rmSync(join(dir, "node_modules", pkg.name, "dist"), { recursive: true, force: true });
@@ -262,6 +282,7 @@ try {
 
   console.log("\n# without the optional peers");
   importAll(consumer, exportsList.filter((s) => !needsPeer.includes(s)));
+  await assertStorageAlone(consumer);
   writeFileSync(join(consumer, "smoke.ts"), smoke);
   run("bun", ["smoke.ts"], consumer);
   writeFileSync(join(consumer, "kit.ts"), kit);
@@ -298,9 +319,9 @@ try {
   // As `bun init` writes it: Bun's types only.
   strictCheck(
     consumer,
-    exportsList.filter((s) => s !== "aerie/adapters/cloudflare"),
+    exportsList.filter((s) => s !== "aerie/adapters/cloudflare" && s !== "aerie/storage/r2"),
     { target: "ESNext", lib: ["ESNext"], types: ["bun-types"] },
-    "Bun types only, without the Cloudflare adapter",
+    "Bun types only, without the Cloudflare adapter and R2",
   );
   // As `create-cloudflare` once wrote it: an older `lib`, and no Node types.
   const worker = project("worker-consumer");

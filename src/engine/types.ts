@@ -8,6 +8,7 @@
 import type { AnyStore } from "./store.ts";
 // `dated` marks the datetime columns, where a `Date` may be sent too.
 import type { dated, Dated } from "./sent.ts";
+import type { Storage } from "../storage/storage.ts";
 
 export type FieldType = "string" | "int" | "bool" | "datetime" | "file";
 
@@ -69,7 +70,8 @@ export type HookCtx<S = AnyStore> = {
   auth: Auth | null;
   /** True when the write came from a store call with `auth: "system"` (then `auth` is null). */
   system: boolean;
-  platform: { db: unknown };
+  /** `storage` is not part of a transaction: a rollback leaves files as they are. */
+  platform: PlatformLite;
   /** Read and write entities without raw queries. Typed in entity files (see `uses`). */
   store: S;
 };
@@ -123,12 +125,7 @@ export type RouteCtx<B, S = AnyStore> = {
 /** Lightweight Platform reference for handlers — kept at type level only here. */
 export type PlatformLite = {
   db: unknown;
-  storage?: {
-    put: (key: string, body: Uint8Array | ArrayBuffer, contentType?: string) => Promise<void>;
-    get: (key: string) => Promise<Uint8Array | null>;
-    delete: (key: string) => Promise<void>;
-    signedUrl?: ((key: string, ttlSeconds?: number) => Promise<string | null>) | undefined;
-  } | undefined;
+  storage?: Storage | undefined;
 };
 
 export type RouteDef<B = undefined, S = AnyStore> = {
