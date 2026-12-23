@@ -191,7 +191,7 @@ export const myOrders = defineRoute({
 });
 ```
 
-The single-object config shown at the top keeps working. There, hooks and routes without `uses` get every entity.
+An empty list, `uses: []`, means no other entities: a route's store then holds none. The single-object config shown at the top keeps working. There, hooks and routes without `uses` get every entity.
 
 ## Adapters
 

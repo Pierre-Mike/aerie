@@ -202,6 +202,23 @@ describe("typed stores in hooks and routes", () => {
     expect((await app.request("/api/only")).status).toBe(404);
   });
 
+  it("an empty `uses` means no entities, in the type as at run time", async () => {
+    const ping = defineRoute({
+      method: "GET",
+      path: "/ping",
+      uses: [],
+      handler: ({ store }) => {
+        // @ts-expect-error: `uses` is empty
+        store.users;
+        holds<Equal<Extract<keyof typeof store, "users" | "posts">, never>>();
+        return { keys: Object.keys(store) };
+      },
+    });
+    const config = defineConfig({ jwt, entities: [users, posts], routes: [ping] });
+    const res = await buildApp(config, seededPlatform()).request("/ping");
+    expect(await res.json()).toEqual({ keys: [] });
+  });
+
   it("a route without `uses` keeps the whole store, castable as before", async () => {
     const count = defineRoute({
       method: "GET",

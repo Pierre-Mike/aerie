@@ -25,6 +25,7 @@
 
 - A negative number in a rule (`row.n > -1`) refused every row. A minus on a number literal now works, in memory and in SQL.
 - A call on the outer store inside a transaction or hook that nobody awaited was an unhandled rejection, which can stop a Node process. The transaction now rejects with `TransactionError`, also when the code catches that call's error.
+- `defineRoute` with `uses: []` typed `ctx.store` as the whole store while it held nothing. The type now holds nothing too.
 
 ### Changed
 
