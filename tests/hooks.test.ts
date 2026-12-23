@@ -38,7 +38,7 @@ describe("entity hooks", () => {
           relations: { author: { kind: "belongsTo", target: "users", fk: "authorId" } },
           hooks: {
             beforeCreate: (row, ctx) => ({ ...row, authorId: ctx.auth?.userId ?? "alice" }),
-            afterCreate: (row) => { events.push(`created:${row.id}`); },
+            afterCreate: (row) => { events.push(`created:${row["id"]}`); },
           },
         },
       },
@@ -77,7 +77,7 @@ describe("entity hooks", () => {
           hooks: {
             beforeUpdate: (patch) => ({
               ...patch,
-              ...(typeof patch.title === "string" ? { title: patch.title.toUpperCase() } : {}),
+              ...(typeof patch["title"] === "string" ? { title: patch["title"].toUpperCase() } : {}),
             }),
           },
         },

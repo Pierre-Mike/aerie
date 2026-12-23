@@ -10,7 +10,9 @@
 //   5. without dist/, as after a Bun git install, Bun runs the sources and the
 //      type checker reads them,
 //   6. the test kit makes a store on each runtime's own SQLite, and llms.txt ships,
-//   7. `aerie/storage` bundles without the database side or any Node module.
+//   7. without dist/ the sources type-check under strict compiler options, in a
+//      Node and Bun project and in a Workers project with no Node types.
+//   8. `aerie/storage` bundles without the database side or any Node module.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -183,6 +185,41 @@ function importAll(dir, specifiers) {
   run("bun", ["import.mjs", JSON.stringify(specifiers)], dir);
 }
 
+// Without dist/ a consumer's compiler options apply to our sources, and
+// skipLibCheck does not cover them. These are the strictest ones we support.
+const strictOptions = {
+  module: "ESNext",
+  moduleResolution: "Bundler",
+  allowImportingTsExtensions: true,
+  noEmit: true,
+  skipLibCheck: true,
+  strict: true,
+  exactOptionalPropertyTypes: true,
+  noPropertyAccessFromIndexSignature: true,
+  noUncheckedIndexedAccess: true,
+  noImplicitOverride: true,
+  noImplicitReturns: true,
+  noFallthroughCasesInSwitch: true,
+  noUnusedLocals: true,
+  noUnusedParameters: true,
+  verbatimModuleSyntax: true,
+};
+
+// Exports a Worker has no use for: they need Node or Bun.
+const notOnWorkers = ["aerie/adapters/bun-sqlite", "aerie/adapters/node-sqlite", "aerie/adapters/fs-storage", "aerie/storage/fs"];
+
+function strictCheck(dir, specifiers, options, label) {
+  rmSync(join(dir, "node_modules", pkg.name, "dist"), { recursive: true, force: true });
+  const imports = specifiers.map((s, i) => `import * as m${i} from "${s}";`).join("\n");
+  writeFileSync(join(dir, "strict.ts"), `${imports}\nexport const all = [${specifiers.map((_, i) => `m${i}`)}];\n`);
+  writeFileSync(
+    join(dir, "tsconfig.json"),
+    JSON.stringify({ compilerOptions: { ...strictOptions, ...options }, files: ["strict.ts"] }),
+  );
+  run("npx", ["tsc", "-p", "tsconfig.json"], dir);
+  console.log(`ok   without dist/: strict type check, ${label}`);
+}
+
 // Type-check a file that imports every export, as a consumer with either resolver would.
 function typeCheck(dir) {
   const imports = exportsList.map((s, i) => `import * as m${i} from "${s}";`).join("\n");
@@ -271,6 +308,43 @@ try {
   console.log("\n# without dist/, as after a Bun git install");
   run("bun", ["add", "-d", dev("typescript"), dev("bun-types")], withBun);
   checkWithoutDist(withBun);
+
+  console.log("\n# strict consumers of the sources");
+  strictCheck(
+    consumer,
+    exportsList,
+    { target: "ESNext", lib: ["ESNext"], types: ["bun-types", "@cloudflare/workers-types"] },
+    "every export, Node and Bun types",
+  );
+  // As `bun init` writes it: Bun's types only.
+  strictCheck(
+    consumer,
+    exportsList.filter((s) => s !== "aerie/adapters/cloudflare" && s !== "aerie/storage/r2"),
+    { target: "ESNext", lib: ["ESNext"], types: ["bun-types"] },
+    "Bun types only, without the Cloudflare adapter and R2",
+  );
+  // As `create-cloudflare` once wrote it: an older `lib`, and no Node types.
+  const worker = project("worker-consumer");
+  // aerie first, so its kysely is the one the D1 dialect finds.
+  run("npm", [...install, tarball], worker);
+  run(
+    "npm",
+    [
+      ...install,
+      `kysely-d1@${pkg.peerDependencies["kysely-d1"]}`,
+      `drizzle-orm@${pkg.peerDependencies["drizzle-orm"]}`,
+      dev("typescript"),
+      dev("@cloudflare/workers-types"),
+    ],
+    worker,
+  );
+  if (existsSync(join(worker, "node_modules", "@types", "node"))) fail("the Workers project has Node types");
+  strictCheck(
+    worker,
+    exportsList.filter((s) => !notOnWorkers.includes(s)),
+    { target: "ES2021", lib: ["ES2021"], types: ["@cloudflare/workers-types"] },
+    "Workers exports, lib ES2021, no Node types",
+  );
 
   console.log("\npack check passed");
 } finally {

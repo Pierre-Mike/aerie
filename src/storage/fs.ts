@@ -10,6 +10,8 @@
 // `list` reads every record, so this adapter is for development and small
 // installs.
 
+// Node and Bun only. Needs @types/node installed (@types/bun brings it).
+/// <reference types="node" />
 import { createHash } from "node:crypto";
 import { constants, mkdirSync } from "node:fs";
 import { open, readdir, rename, unlink, type FileHandle } from "node:fs/promises";

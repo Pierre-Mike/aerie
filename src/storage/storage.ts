@@ -258,14 +258,21 @@ type Failure = { ok: false; error: StorageError };
 
 const ok = <T>(value: T): StorageResult<T> => ({ ok: true, value });
 const err = (kind: StorageErrorKind, message: string): Failure => ({ ok: false, error: { kind, message } });
-const notFound = () => err("not-found", "no such file");
-const notConfigured = () => err("signing-not-configured", "this storage has no credentials to sign URLs with");
+const notFound = () => err("not-found", "no such file: check the key, or upload it first");
+const notConfigured = () =>
+  err(
+    "signing-not-configured",
+    "this storage cannot sign URLs: give fsStorage a baseUrl and a secret, or r2Storage its four R2 S3 values",
+  );
 const badExpiry = () => err("invalid", `expiresIn: expected a whole number of seconds from 1 to ${MAX_EXPIRES}`);
 const badContentType = () => err("invalid", "contentType must be text without control characters");
-const tooLarge = (max: number) => err("too-large", `the body is over ${max} bytes`);
-const badKey = (problem: string) => err("invalid-key", `invalid key: ${problem}`);
+const tooLarge = (max: number) => err("too-large", `the body is over ${max} bytes: send a smaller file`);
+const badKey = (problem: string) => err("invalid-key", `invalid key: ${problem}: change the key`);
 const failed = (error: unknown) =>
-  err("backend", `storage backend failed: ${error instanceof Error ? error.message : String(error)}`);
+  err(
+    "backend",
+    `storage backend failed: ${error instanceof Error ? error.message : String(error)}: try again, and check the disk or bucket`,
+  );
 
 /** Set on every storage, for `storageHandler`: the unscoped storage and its signer. */
 export const INTERNALS: unique symbol = Symbol.for("aerie.storage") as never;
@@ -314,7 +321,7 @@ export function createStorage(backend: Backend, signer: Signer | null, opts: Sto
             if (maxBytes !== undefined && body.size > maxBytes) return tooLarge(maxBytes);
             data = body.stream() as ReadableStream<Uint8Array>;
           } else if (body instanceof ReadableStream) data = body;
-          else return err("invalid", "the body must be bytes, a string, a Blob or a ReadableStream");
+          else return err("invalid", "the body is of another type: pass bytes, a string, a Blob or a ReadableStream");
 
           let limit: ReturnType<typeof limited> | undefined;
           if (data instanceof Uint8Array) {
@@ -350,11 +357,11 @@ export function createStorage(backend: Backend, signer: Signer | null, opts: Sto
         if (problem) return badKey(problem);
         if (!whole(limit, 1, MAX_LIMIT)) return err("invalid", `limit: expected a whole number from 1 to ${MAX_LIMIT}`);
         const after = cursor === null ? undefined : fromCursor(cursor);
-        if (after === null) return err("invalid", "cursor: not a cursor from this list");
+        if (after === null) return err("invalid", "cursor: not a cursor from this list: pass nextCursor back, or none for the first page");
         try {
           const page = await backend.list(base + prefix, after === undefined ? undefined : base + after, limit);
           const items = page.items.map((item) => ({ ...item, key: item.key.slice(base.length) }));
-          const last = items.at(-1);
+          const last = items[items.length - 1]; // not `at`: a Workers project may have an older `lib`
           return ok({ items, nextCursor: page.more && last ? toCursor(last.key) : null });
         } catch (error) {
           return failed(error);

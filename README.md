@@ -34,6 +34,8 @@ That's it. Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD ro
 
 Writing an app with a coding agent? Give it [`llms.txt`](./llms.txt): the whole library on one page, shipped in the package.
 
+How we decide what goes into aerie: [design principles](./PRINCIPLES.md).
+
 ## Why
 
 80% of apps are auth + CRUD. Building it should be one file.
@@ -58,28 +60,35 @@ npm install github:Pierre-Mike/aerie#<tag-or-commit>
 
 Bun does not run it, and does not need to: Bun and Wrangler resolve to the TypeScript sources, and the type checker falls back to them when `dist/` is missing. If `aerie` is in `trustedDependencies`, Bun runs `prepare`, which finds no build tools and leaves `dist/` out; the install still works.
 
-With no `dist/`, `tsc` checks aerie's sources with your compiler options, and `skipLibCheck` does not skip them. The `tsconfig.json` that `bun init` writes works as it is. Any other needs:
+With no `dist/`, `tsc` checks aerie's sources with your compiler options, and `skipLibCheck` does not skip them. The `tsconfig.json` needs these:
 
 ```jsonc
 {
   "compilerOptions": {
-    "moduleResolution": "Bundler",
+    "moduleResolution": "Bundler",      // not "NodeNext"
     "allowImportingTsExtensions": true, // the sources import each other as "./file.ts"
     "noEmit": true,                     // required by the line above
-    "lib": ["ES2022"],                  // or later
     "strict": true
   }
 }
 ```
 
-`exactOptionalPropertyTypes` and `noPropertyAccessFromIndexSignature` report errors inside aerie's sources, so leave them off. A Workers project made with `create-cloudflare` has to add `allowImportingTsExtensions` and raise `lib` to ES2022. An install that has `dist/` (the npm git install, or a packed tarball) reads the declarations and needs none of this.
+The `tsconfig.json` that `bun init` writes has all four. `exactOptionalPropertyTypes`, `noPropertyAccessFromIndexSignature`, `noUncheckedIndexedAccess`, `noImplicitOverride` and `verbatimModuleSyntax` may be on or off. `erasableSyntaxOnly` does not work: the sources use constructor parameter properties.
+
+`lib` may be older than ES2022. aerie asks for the two ES2022 parts it uses (`es2022.object` and `es2022.error`), so your own code sees those too.
+
+A Workers project made with `create-cloudflare` has to add `allowImportingTsExtensions`. The Node and Bun adapters (`aerie/adapters/bun-sqlite`, `node-sqlite`, `fs-storage`) also need `@types/node`, which `@types/bun` brings.
+
+An install that has `dist/` (the npm git install, or a packed tarball) reads the declarations and needs none of this.
+
+A Bun install from `github:` leaves out the tests and samples (`.gitattributes`). Other git URLs, such as `git+https://`, copy the whole repository.
 
 `hono`, `jose`, `jsep` and `kysely` come with aerie. Add these yourself when you import what needs them:
 
 | Import | Also install |
 |---|---|
 | `aerie/drizzle` | `drizzle-orm` |
-| `aerie/adapters/cloudflare` | `kysely-d1`, and `@cloudflare/workers-types` (or `wrangler types`) for the D1 and R2 types |
+| `aerie/adapters/cloudflare` | `kysely-d1`, and `@cloudflare/workers-types` (or `wrangler types`) for the D1 and R2 types; with `dist/` missing, list them in your `tsconfig.json` |
 | `aerie/adapters/node-sqlite` | `better-sqlite3`, and `@types/better-sqlite3` for its types |
 | `aerie/adapters/bun-sqlite` | nothing; `@types/bun` for the types |
 
@@ -250,12 +259,16 @@ The same for every adapter. A key:
 
 Nothing is decoded: `%2e%2e` is six ordinary characters. `scope(prefix)` gives a storage whose keys are all under `prefix/`, and scopes nest. It throws on a prefix that breaks the rules. If an id you put in a prefix can contain `/`, encode it, or one user's scope can sit inside another's.
 
-### Limits
+### Where the adapters differ
 
-- A signed upload takes a content type (when you pass one) and an exact `size` (when you pass one). R2 cannot cap the size of a presigned `PUT` any other way, so `maxBytes` is not enforced there: check `head` after the upload and delete what is too big. Memory and disk enforce it.
-- A signed URL works for anyone who has it until it expires (15 minutes by default, 7 days at most).
-- `put` with a stream on R2 holds the whole stream in memory, up to `maxBytes`, because R2 needs the length first.
-- The disk adapter reads every record on each `list`, and reading a file that is replaced or deleted meanwhile fails. It is for development and small installs.
+| | Memory | Disk | R2 |
+|---|---|---|---|
+| `maxBytes` on a signed upload | enforced | enforced | not enforced: check `head` after the upload and delete what is too big |
+| `put` with a stream | held in memory | written as it arrives | held in memory up to `maxBytes`, because R2 needs the length first |
+| File replaced or deleted while being read | the read finishes with the old content | the read fails | as R2 behaves |
+| `list` | from memory | reads every record, so for development and small installs | R2 list |
+
+A signed upload takes a content type and an exact `size` when you pass them. A signed URL works for anyone who has it until it expires (15 minutes by default, 7 days at most).
 
 The database and storage are independent on purpose. A `file` field is a string key, deleting a row never deletes a file, and your app decides when a file goes. Hooks have the storage, so one line does it:
 

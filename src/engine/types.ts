@@ -1,5 +1,10 @@
 // Config schema and derived types. The single source of truth for an aerie app.
 
+// Consumers type-check these sources with their own `lib`. The library uses
+// `Object.hasOwn` and `Error`'s `cause`, so ask for those two ES2022 parts.
+/// <reference lib="es2022.object" />
+/// <reference lib="es2022.error" />
+
 import type { AnyStore } from "./store.ts";
 import type { Storage } from "../storage/storage.ts";
 
@@ -196,7 +201,7 @@ export type DbOf<C extends Cfg> = {
 // Auth context attached to each authenticated request.
 export type Auth = {
   userId: string;
-  role?: string;
+  role?: string | undefined;
   raw: Record<string, unknown>;
 };
 

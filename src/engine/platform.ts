@@ -8,7 +8,7 @@ export type { Storage };
 
 export interface Platform<DB = unknown> {
   db: Kysely<DB>;
-  storage?: Storage;
+  storage?: Storage | undefined;
   /**
    * How `store.transaction` and atomic single writes work.
    * "interactive": `db.transaction()` works.
@@ -27,7 +27,7 @@ export interface Platform<DB = unknown> {
    * that is undone, so a conflict shows at the write. A round trip a write, for
    * the first 25 writes of a transaction; later ones are checked at the commit.
    */
-  probe?: boolean;
+  probe?: boolean | undefined;
   /** "interactive" only: runs a block so that a query on `db` from inside it throws, not hangs. */
   isolate?: <T>(block: () => Promise<T>) => Promise<T>;
   // Future: queue, cache.

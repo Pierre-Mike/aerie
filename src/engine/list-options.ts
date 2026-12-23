@@ -25,13 +25,13 @@ export type Where<R> = { [K in Column<R>]?: Filter<R[K]> };
 export type OrderBy<R> = Column<R> | `-${Column<R>}`;
 
 export type ListQuery<R> = {
-  where?: Where<R>;
+  where?: Where<R> | undefined;
   /** Default `"id"`. */
-  orderBy?: OrderBy<R>;
+  orderBy?: OrderBy<R> | undefined;
   /** Default 50, at most 200. */
-  limit?: number;
+  limit?: number | undefined;
   /** `nextCursor` of the page before; `null` or nothing starts from the top. */
-  cursor?: string | null;
+  cursor?: string | null | undefined;
 };
 
 /** `nextCursor` is `null` on the last page. */

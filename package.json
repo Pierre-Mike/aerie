@@ -205,7 +205,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build": "node scripts/clean.mjs && tsc -p tsconfig.build.json",
     "prepare": "node scripts/prepare.mjs",
     "check:pack": "node scripts/check-pack.mjs",
     "dev": "wrangler dev -c samples/worker/wrangler.jsonc",

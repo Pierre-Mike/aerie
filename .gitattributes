@@ -1,0 +1,10 @@
+# Bun installs a git dependency from GitHub's source archive, and `files` in
+# package.json does not apply to it. These paths are left out of that archive.
+# A clone still has them.
+/.github export-ignore
+/samples export-ignore
+/tests export-ignore
+/bun.lock export-ignore
+/bunfig.toml export-ignore
+/vitest.config.ts export-ignore
+/vitest.d1.config.ts export-ignore

@@ -54,10 +54,13 @@ export type Client<DB> = {
   [K in keyof DB & string]: DB[K] extends Record<string, unknown> ? EntityClient<DB[K]> : never;
 };
 
+// Spelled through `RequestInit`: `bun init`'s types have no `HeadersInit`.
+type HeaderInput = NonNullable<RequestInit["headers"]>;
+
 export type ClientOpts = {
   token?: string;
   /** Override fetch (for tests; defaults to globalThis.fetch). */
-  fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  fetch?: (input: Request | string | URL, init?: RequestInit) => Promise<Response>;
 };
 
 /** Write the list options as the query parameters the routes read. */
@@ -86,8 +89,8 @@ function addFilter(params: URLSearchParams, key: string, filter: unknown): void 
 
 export function createClient<DB>(baseUrl: string, opts: ClientOpts = {}): Client<DB> {
   type FetchFn = NonNullable<ClientOpts["fetch"]>;
-  const f: FetchFn = opts.fetch ?? ((u, i) => fetch(u as RequestInfo, i));
-  const headers = (extra: HeadersInit = {}): HeadersInit => ({
+  const f: FetchFn = opts.fetch ?? ((u, i) => fetch(u as Request | string, i));
+  const headers = (extra: HeaderInput = {}): HeaderInput => ({
     "Content-Type": "application/json",
     ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
     ...extra,
