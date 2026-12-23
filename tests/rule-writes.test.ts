@@ -7,6 +7,7 @@ import { buildApp } from "../src/engine/build.ts";
 import { defineConfig, defineEntity } from "../src/engine/entity.ts";
 import { TransactionError } from "../src/engine/store.ts";
 import { seed, testAuth, testStore, testToken } from "../src/testing.ts";
+import { onD1 } from "./helpers.ts";
 
 const SECRET = "test-secret-32-bytes-minimum-padding-xx";
 const mine = { rule: "row.ownerId == auth.userId" } as const;
@@ -47,6 +48,10 @@ async function count(store: { list: (o: typeof system) => Promise<any> }): Promi
   const res = await store.list(system);
   return res.value.rows.length;
 }
+
+// D1 has no store.transaction, so the tests that need one do not run there.
+const platformHasNoTransactions = onD1;
+const why = platformHasNoTransactions ? " (skipped on D1: no transactions)" : "";
 
 describe("a row rule on create", () => {
   it("refuses an anonymous caller and writes nothing", async () => {
@@ -110,7 +115,7 @@ describe("a row rule on create", () => {
     expect(kind(await store.sized.create({ size: 99 }, system))).toBe("ok");
   });
 
-  it("counts as a failed write inside a transaction", async () => {
+  it.skipIf(platformHasNoTransactions)(`counts as a failed write inside a transaction${why}`, async () => {
     const { store } = await testStore(cfg);
     const returned = await store.transaction(async (tx) => {
       const first = await tx.notes.create({ text: "kept?", ownerId: "bob" }, { auth: bob });
@@ -163,7 +168,7 @@ describe("a row rule on update", () => {
     expect(kind(await store.drafts.update(draft!.id, { ownerId: null }, { auth: ann }))).toBe("forbidden");
   });
 
-  it("is skipped for system auth, and rolls back in a transaction", async () => {
+  it.skipIf(platformHasNoTransactions)(`is skipped for system auth, and rolls back in a transaction${why}`, async () => {
     const { store, id } = await one();
     const res = await store.transaction(async (tx) => {
       const renamed = await tx.notes.update(id, { text: "y" }, { auth: ann });

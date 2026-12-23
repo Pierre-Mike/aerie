@@ -4,7 +4,7 @@
 // whether the rule runs in SQL or in memory.
 
 import { describe, it, expect } from "vitest";
-import { seededPlatform } from "./helpers.ts";
+import { seededPlatform, onD1 } from "./helpers.ts";
 import { createStore, type Store } from "../src/engine/store.ts";
 import { buildApp } from "../src/engine/build.ts";
 import { columnsOf } from "../src/engine/columns.ts";
@@ -93,8 +93,9 @@ async function platformWith(rows: Thing[]) {
     .addColumn("updatedAt", "text", (c) => c.notNull())
     .execute();
   const encoded = rows.map((r) => ({ ...r, b: r.b === null ? null : Number(r.b) }));
-  for (let i = 0; i < encoded.length; i += 50) {
-    await platform.db.insertInto("things").values(encoded.slice(i, i + 50) as never).execute();
+  // 12 rows of 8 columns: D1 takes at most 100 bound parameters per statement.
+  for (let i = 0; i < encoded.length; i += 12) {
+    await platform.db.insertInto("things").values(encoded.slice(i, i + 12) as never).execute();
   }
   return platform;
 }
@@ -187,6 +188,9 @@ const config = (rule?: string): Cfg => ({
 
 const SORTS = ["id", "req", "s", "n", "b", "t", "createdAt"] as const;
 
+/** D1 takes one seed in five: a query there takes milliseconds. */
+const EVERY = onD1 ? 5 : 1;
+
 describe("list, checked against the in-memory evaluator on random input", () => {
   it("a compiled rule selects exactly the rows the evaluator allows", async () => {
     const rows = makeRows(1, 150);
@@ -195,7 +199,7 @@ describe("list, checked against the in-memory evaluator on random input", () => 
     const leaks: string[] = [];
     const hidden: string[] = [];
     let compiled = 0;
-    for (let seed = 0; seed < 2500; seed++) {
+    for (let seed = 0; seed < 2500; seed += EVERY) {
       const rule = makeRule(seed);
       for (const auth of CALLERS) {
         const filter = compileRule(rule, { auth: auth ?? {} }, columns);
@@ -214,7 +218,7 @@ describe("list, checked against the in-memory evaluator on random input", () => 
     }
     expect(leaks.slice(0, 5)).toEqual([]);
     expect(hidden.slice(0, 5)).toEqual([]);
-    expect(compiled).toBeGreaterThan(3_000);
+    expect(compiled).toBeGreaterThan(3_000 / EVERY);
   }, 60_000);
 
   it("pages every allowed row exactly once, in order, for any rule and sort", async () => {
@@ -224,7 +228,7 @@ describe("list, checked against the in-memory evaluator on random input", () => 
     const wrong: string[] = [];
     let inSqlCount = 0;
     let inMemoryCount = 0;
-    for (let seed = 5000; seed < 5350; seed++) {
+    for (let seed = 5000; seed < 5350; seed += EVERY) {
       const rule = makeRule(seed);
       const store = createStore<DB>(config(rule), platform);
       const auth = pick(CALLERS);
@@ -240,15 +244,15 @@ describe("list, checked against the in-memory evaluator on random input", () => 
       if (got.join() !== expected.join()) wrong.push(`${rule} [${CALLERS.indexOf(auth)}] ${field}`);
     }
     expect(wrong.slice(0, 5)).toEqual([]);
-    expect(inSqlCount).toBeGreaterThan(50);
-    expect(inMemoryCount).toBeGreaterThan(50);
+    expect(inSqlCount).toBeGreaterThan(50 / EVERY);
+    expect(inMemoryCount).toBeGreaterThan(50 / EVERY);
   }, 60_000);
 
   it("a caller's where can only narrow what the rule allows", async () => {
     const rows = makeRows(4, 120);
     const platform = await platformWith(rows);
     const { pick } = random(5);
-    for (let seed = 9000; seed < 9150; seed++) {
+    for (let seed = 9000; seed < 9150; seed += EVERY) {
       const rule = makeRule(seed);
       const store = createStore<DB>(config(rule), platform);
       const auth = pick(CALLERS);

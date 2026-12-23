@@ -2,7 +2,7 @@
 
 import { describe, it, expect } from "vitest";
 import { SqliteQueryCompiler, type KyselyPlugin } from "kysely";
-import { SECRET, seededPlatform, token, bearer } from "./helpers.ts";
+import { SECRET, seededPlatform, token, bearer, onD1 } from "./helpers.ts";
 import { createStore, type Result, type Store } from "../src/engine/store.ts";
 import { buildApp } from "../src/engine/build.ts";
 import { createClient, ClientError } from "../src/client.ts";
@@ -64,7 +64,10 @@ async function itemsPlatform() {
     .addColumn("done", "integer")
     .addColumn("owner", "text")
     .execute();
-  await platform.db.insertInto("items").values(ROWS as never).execute();
+  // D1 takes at most 100 bound parameters per statement.
+  for (let i = 0; i < ROWS.length; i += 20) {
+    await platform.db.insertInto("items").values(ROWS.slice(i, i + 20) as never).execute();
+  }
   return platform;
 }
 
@@ -284,6 +287,11 @@ const COMBINED = Array.from({ length: 1500 }, (_, i) =>
   "row.done == true || !auth.userId",
 );
 
+// All of these take minutes on D1, so it takes every 7th rule: 7 shares no factor
+// with the 16 operator forms of each value in SINGLE, so every form still runs.
+const EVERY = onD1 ? 7 : 1;
+const EXHAUSTIVE = [...SINGLE, ...COMBINED].filter((_, i) => i % EVERY === 0);
+
 describe("row rules compiled to SQL", () => {
   it("select exactly the rows the in-memory evaluator allows", async () => {
     const platform = await itemsPlatform();
@@ -292,7 +300,7 @@ describe("row rules compiled to SQL", () => {
     const rows = ROWS.map((r) => ({ ...r, done: r.done === null ? null : r.done === 1 }));
     let compiled = 0;
     const wrong: string[] = [];
-    for (const rule of [...SINGLE, ...COMBINED]) {
+    for (const rule of EXHAUSTIVE) {
       for (const auth of CALLERS) {
         const filter = compileRule(rule, { auth: auth ?? {} }, columns);
         if (!filter) continue;
@@ -306,8 +314,8 @@ describe("row rules compiled to SQL", () => {
       }
     }
     expect(wrong.slice(0, 10)).toEqual([]);
-    expect(compiled).toBeGreaterThan(4_000);
-  }, 30_000);
+    expect(compiled).toBeGreaterThan(4_000 / EVERY);
+  }, onD1 ? 90_000 : 30_000);
 
   it("compiles the documented shapes and leaves the rest to memory", () => {
     const compiles = (rule: string) =>
@@ -371,15 +379,16 @@ describe("row rules compiled to SQL", () => {
 describe("list with a rule that stays in memory", () => {
   it("pages every allowed row exactly once, across many batches", async () => {
     const platform = await itemsPlatform();
-    await platform.db.insertInto("items").values(
-      Array.from({ length: 450 }, (_, i) => ({
-        id: `j${String(i).padStart(3, "0")}`,
-        name: i % 97 === 0 ? "rare" : "common",
-        n: i % 4,
-        done: null,
-        owner: null,
-      })),
-    ).execute();
+    const many = Array.from({ length: 450 }, (_, i) => ({
+      id: `j${String(i).padStart(3, "0")}`,
+      name: i % 97 === 0 ? "rare" : "common",
+      n: i % 4,
+      done: null,
+      owner: null,
+    }));
+    for (let i = 0; i < many.length; i += 20) {
+      await platform.db.insertInto("items").values(many.slice(i, i + 20)).execute();
+    }
     const seen = watched(platform);
     const store = createStore<DB>(config({ rule: "!(row.name != 'rare')" }), seen.platform);
 

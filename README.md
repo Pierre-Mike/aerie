@@ -42,7 +42,7 @@ Writing an app with a coding agent? Give it [`llms.txt`](./llms.txt): the whole 
 - **End-to-end types** — config flows into Kysely, Hono routes, and the RPC client. No codegen.
 - **External auth** — bring any IdP that issues a JWT (Clerk, Auth0, WorkOS, Better-Auth, Supabase). Aerie verifies and reads claims; never owns identity.
 - **Cloudflare-first, not Cloudflare-only** — D1 + R2 + KV out of the box; `Platform` adapter swaps to Postgres/S3/Redis on Node, AWS, Bun.
-- **Local-first** — `wrangler dev` gives you the full stack against local D1. Tests run via Vitest with in-memory SQLite.
+- **Local-first** — `wrangler dev` gives you the full stack against local D1. Tests run via Vitest with in-memory SQLite, and on a local D1.
 - **Tiny** — ~600 LOC of engine + sample. Read it in an afternoon. Own it.
 
 ## Install
@@ -91,6 +91,7 @@ To work on aerie itself:
 bun install
 bun run test                # vitest on Node, in-memory better-sqlite3, no infra needed
 bun run test:bun            # store, validation, list and test kit suites on Bun, in-memory bun:sqlite
+bun run test:d1             # store, route and HTTP suites on a local D1 (miniflare), no account needed
 bun run migrate:local       # apply migrations to local D1
 bun run dev                 # the sample Worker in samples/worker → http://localhost:8787
 bun run build               # JavaScript and declarations in dist/
@@ -517,7 +518,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-252/252 tests green on Node, and the 134-test store, validation, list, transaction and test kit suite passes on Bun. Working today:
+270 tests pass on Node and 152 on Bun. On a local D1, 220 pass and 2 that need `store.transaction` are skipped: the store, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs) and tests for D1's own errors and values. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL

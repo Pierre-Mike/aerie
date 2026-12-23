@@ -173,6 +173,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:bun": "bun test",
+    "test:d1": "vitest run -c vitest.d1.config.ts",
     "typecheck": "tsc --noEmit",
     "migrate:local": "wrangler d1 migrations apply aerie --local -c samples/worker/wrangler.jsonc",
     "migrate:remote": "wrangler d1 migrations apply aerie --remote -c samples/worker/wrangler.jsonc"
@@ -207,6 +208,7 @@
     "drizzle-kit": "^0.31.10",
     "drizzle-orm": "^0.45.2",
     "kysely-d1": "^0.3.0",
+    "miniflare": "3.20250718.3",
     "typescript": "^5.9.3",
     "vitest": "^2.0.5",
     "wrangler": "^3.72.0"
