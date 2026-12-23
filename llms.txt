@@ -194,7 +194,7 @@ Each name is listed once, under the first module below that exports it.
 - `aerie/route`: `mountRoutes` (`defineRoute` from the root makes a custom route for `cfg.routes`)
 - `aerie/engine`: `App`
 - `aerie/storage`: `memoryStorage`, `MemoryStorageOpts`, `storageHandler`, `StorageError`, `StorageErrorKind`,
-  `StorageResult`, `StorageOpts`, `PutBody`, `PutOpts`, `FileSummary`, `FileInfo`, `StoredFile`, `ListOpts`, `FilePage`,
+  `StorageResult`, `StorageOpts`, `PutBody`, `PutOpts`, `SignPartOpts`, `UploadPart`, `FileSummary`, `FileInfo`, `StoredFile`, `ListOpts`, `FilePage`,
   `SignUploadOpts`, `SignedUpload`, `SignDownloadOpts`, `SignedDownload`
 - `aerie/storage/fs`: `fsStorage`, `FsStorageOpts`
 - `aerie/storage/r2`: `r2Storage`, `R2StorageOpts`, `R2SigningOpts`
@@ -217,6 +217,9 @@ export const up = await files.signUpload("cv", { contentType: "application/pdf" 
 // client: const { url, method, headers } = up.value; await fetch(url, { method, headers, body: file });
 export const info = await files.head("cv"); // after the client's PUT. `not-found`: not sent yet. Else check info.value.size
 export const down = await files.signDownload("cv", { downloadName: "cv.pdf" }); // client: GET down.value.url
+const big = await files.startUpload("film", { contentType: "video/mp4" }); // a large file goes up in parts
+export const part1 = big.ok ? await files.signPart("film", big.value.uploadId, 1) : big; // client: PUT a slice to part1.value.url
+// tag = the ETag header of that response. Then: await files.finishUpload("film", uploadId, [{ part: 1, tag }, ...])
 ```
 
 | Every call returns a result, like the store | Success value |
@@ -225,7 +228,12 @@ export const down = await files.signDownload("cv", { downloadName: "cv.pdf" }); 
 | `put(key, body, { contentType?, metadata? })`, `delete(key)` | `{ key, size, contentType? }`, `undefined` |
 | `get(key)`, `head(key)` | `{ key, size, contentType?, metadata }`; `get` adds `bytes()`, `text()`, `stream()`, read once |
 | `list({ prefix?, cursor?, limit? })` | `{ items, nextCursor }`, limit 1 to 200, default 50 |
+| `startUpload(key, { contentType?, metadata? })`, `signPart(key, uploadId, part, { size?, expiresIn? })` | `{ uploadId }`, the same as `signUpload` |
+| `finishUpload(key, uploadId, [{ part, tag }])`, `cancelUpload(key, uploadId)` | `{ key, size, contentType? }`, `undefined` |
 
 - Storage error kinds: `invalid-key`, `invalid`, `not-found`, `too-large`, `signing-not-configured`, `backend`.
 - On an error: a bad key or option is the caller's to fix (400), a missing file is 404, too large is 413, and the last two kinds are the server's (500): give the adapter its signing values, or try again. `error.message` says what to change.
+- Parts: numbered 1 to 10,000 without gaps, all the same size of at least 5 MiB, the last may be smaller. A file under 5 MiB is one part, or a plain `signUpload`.
+- Parts in the browser: `const PART = 8 * 1024 * 1024`, `count = Math.ceil(file.size / PART)`, part `n` is `file.slice((n - 1) * PART, n * PART)`. For each part ask your server for `signPart(key, uploadId, n, { size: slice.size })`, send `fetch(url, { method: "PUT", body: slice })`, and keep `{ part: n, tag: res.headers.get("ETag") }`, quotes and all. Send 3 or 4 parts at a time. A part that fails is signed and sent again alone. Then the server calls `finishUpload` with every `{ part, tag }`, in any order. If the client gives up, the server calls `cancelUpload`.
+- Parts, errors: `finishUpload` says `invalid` for a wrong list (a part not sent, a tag from before a resend, sizes that break the rule; the upload stays, so send the part again), `not-found` for an upload that is finished, cancelled, older than 7 days or started for another key (start again), `too-large` for a total over `maxBytes`. The `PUT` of a part answers 403 for a changed or expired URL, 404 for no such upload, 413 for too many bytes. On R2 the bucket's CORS must expose `ETag`. Set `maxBytes`: without it nothing caps a part.
 - Memory and disk URLs are served by `storageHandler(storage)`, mounted at `baseUrl`. R2 cannot cap a signed upload: sign an exact `size`, or check `head` and delete what is too big. A key has no `..`, `//`, leading `/` or backslash.

@@ -13,6 +13,7 @@ export type {
   PutBody,
   PutOpts,
   SignDownloadOpts,
+  SignPartOpts,
   SignUploadOpts,
   SignedDownload,
   SignedUpload,
@@ -22,4 +23,5 @@ export type {
   StorageOpts,
   StorageResult,
   StoredFile,
+  UploadPart,
 } from "./storage.ts";

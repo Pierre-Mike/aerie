@@ -4,13 +4,13 @@
 
 import { afterAll, describe, it, expect } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryStorage, storageHandler, type Storage } from "../src/storage/index.ts";
 import { fsStorage } from "../src/storage/fs.ts";
 import { fsStorage as oldFsStorage, memoryStorage as oldMemoryStorage } from "../src/adapters/fs-storage.ts";
-import { pattern, storageContract, value } from "./storage-contract.ts";
+import { pattern, storageContract, value, type Parts } from "./storage-contract.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "aerie-storage-"));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
@@ -20,8 +20,17 @@ const folder = () => join(temp, String(folders++));
 const BASE = "http://app.test/_storage";
 const SIGNING = { baseUrl: BASE, secret: "a-test-secret-of-some-length" };
 
-storageContract("memory", (opts) => memoryStorage(opts));
-storageContract("disk", (opts) => fsStorage(folder(), { ...SIGNING, ...opts }));
+// A part goes to the signed URL, through the handler, as a browser would send it.
+const parts: Parts = {
+  async sendPart(storage, signed, _to, body) {
+    const request = new Request(signed.url, { method: signed.method, headers: signed.headers, body });
+    const res = await storageHandler(storage)(request);
+    return { status: res.status, tag: res.headers.get("etag") ?? "" };
+  },
+};
+
+storageContract("memory", (opts) => memoryStorage(opts), parts);
+storageContract("disk", (opts) => fsStorage(folder(), { ...SIGNING, ...opts }), parts);
 
 type Make = (opts: { maxBytes?: number; baseUrl?: string; secret?: string; now?: () => number }) => Storage;
 
@@ -313,6 +322,217 @@ describe.each(locals)("signed URLs on %s", (_name, make) => {
     expect(() => storageHandler(files.scope("users/alice"))).not.toThrow();
   });
 
+  describe("for parts", () => {
+    const change = (url: string, edit: (u: URL) => void) => {
+      const u = new URL(url);
+      edit(u);
+      return u.href;
+    };
+    const set = (name: string, to: string) => (u: URL) => u.searchParams.set(name, to);
+    const drop = (name: string) => (u: URL) => u.searchParams.delete(name);
+    const started = async (files: Storage, key: string) => value(await files.startUpload(key)).uploadId;
+
+    it("takes a part, answers with its tag, and shows nothing until the finish", async () => {
+      const { files, serve } = setup();
+      const id = await started(files, "a");
+      const signed = value(await files.signPart("a", id, 1));
+      expect(new URL(signed.url).searchParams.get("method")).toBe("PUT");
+      const res = await serve(put(signed.url, "hello"));
+      expect(res.status).toBe(200);
+      const tag = res.headers.get("etag")!;
+      expect(tag).toMatch(/^"[0-9a-f]{32}"$/);
+      expect(await stored(files)).toEqual([]);
+      expect(await status(serve, new Request(value(await files.signDownload("a")).url))).toBe(404);
+      // The same URL again is a retry of the part.
+      const again = (await serve(put(signed.url, "HELLO"))).headers.get("etag")!;
+      expect(again).not.toBe(tag);
+      expect(value(await files.finishUpload("a", id, [{ part: 1, tag: again }])).size).toBe(5);
+      expect(await (await serve(new Request(value(await files.signDownload("a")).url))).text()).toBe("HELLO");
+    });
+
+    it("refuses a part URL that was changed, or used another way", async () => {
+      const { files, serve } = setup();
+      const id = await started(files, "a");
+      const twin = await started(files, "a");
+      const elsewhere = await started(files, "b");
+      const signed = value(await files.signPart("a", id, 2));
+      for (const edit of [
+        set("part", "3"),
+        set("part", "2.0"),
+        drop("part"),
+        set("upload", twin),
+        set("upload", elsewhere),
+        drop("upload"),
+        (u: URL) => (u.pathname = "/_storage/b"),
+        set("expires", "9999999999"),
+        set("size", "5"),
+        set("max", "5"),
+        set("method", "GET"),
+        set("sig", ""),
+        drop("sig"),
+      ]) {
+        expect(await status(serve, put(change(signed.url, edit), "new"))).toBe(403);
+      }
+      for (const method of ["GET", "HEAD", "POST", "DELETE", "PATCH"]) {
+        expect(await status(serve, new Request(signed.url, { method }))).toBe(403);
+      }
+      // A URL for a whole file is not one for a part, and the other way round.
+      const whole = value(await files.signUpload("a"));
+      expect(await status(serve, put(`${whole.url}&upload=${id}&part=2`, "new"))).toBe(403);
+      const limited = value(await files.signPart("a", id, 2, { size: 3 }));
+      const moved = change(limited.url, (u) => {
+        u.searchParams.set("max", u.searchParams.get("size")!);
+        u.searchParams.delete("size");
+      });
+      expect(await status(serve, put(moved, "1"))).toBe(403);
+      // None of them stored a part.
+      expect((await files.finishUpload("a", id, [{ part: 2, tag: "x" }])).ok).toBe(false);
+      expect((await files.finishUpload("a", twin, [{ part: 2, tag: "x" }])).ok).toBe(false);
+      expect(await status(serve, put(signed.url, "new"))).toBe(200);
+      expect(await stored(files)).toEqual([]);
+    });
+
+    it("refuses an expired part URL", async () => {
+      const { files, serve, wait } = setup();
+      const id = await started(files, "a");
+      const signed = value(await files.signPart("a", id, 1, { expiresIn: 60 }));
+      wait(59);
+      expect(await status(serve, put(signed.url, "x"))).toBe(200);
+      wait(1);
+      expect(await status(serve, put(signed.url, "x"))).toBe(403);
+    });
+
+    it("refuses a part over the limit, declared or streamed, and one of another size", async () => {
+      const { files, serve } = setup({ maxBytes: 4 });
+      const id = await started(files, "a");
+      const signed = value(await files.signPart("a", id, 1));
+      expect(await status(serve, put(signed.url, "12345"))).toBe(413);
+      expect(await status(serve, put(signed.url, "12345", { "content-length": "5" }))).toBe(413);
+      expect(await status(serve, put(signed.url, pattern(1_000_000)))).toBe(413);
+      expect((await files.finishUpload("a", id, [{ part: 1, tag: "x" }])).ok).toBe(false);
+      expect(await status(serve, put(signed.url, "1234"))).toBe(200);
+
+      const sized = value(await files.signPart("a", id, 1, { size: 3 }));
+      expect(await status(serve, put(sized.url, "12"))).toBe(400);
+      expect(await status(serve, put(sized.url, "1234"))).toBe(413);
+      expect(await status(serve, put(sized.url, "123"))).toBe(200);
+    });
+
+    it("keeps one upload within maxBytes, part by part", async () => {
+      const { files, serve } = setup({ maxBytes: 10 });
+      const id = await started(files, "a");
+      const url = async (part: number) => value(await files.signPart("a", id, part)).url;
+      // maxBytes allows one part number only, so the storage is opened up to try more.
+      expect((await files.signPart("a", id, 2)).ok).toBe(false);
+      expect(await status(serve, put(await url(1), "123456"))).toBe(200);
+      expect(await status(serve, put(await url(1), "12345678901"))).toBe(413);
+      // Sending a part again counts the new bytes and not the old ones.
+      const res = await serve(put(await url(1), "1234567890"));
+      expect(res.status).toBe(200);
+      expect(value(await files.finishUpload("a", id, [{ part: 1, tag: res.headers.get("etag")! }])).size).toBe(10);
+    });
+
+    it("turns away the part that would take an upload past maxBytes, and keeps the others", async () => {
+      const MIB = 1024 * 1024;
+      const { files, serve } = setup({ maxBytes: 5 * MIB + 4 });
+      const id = await started(files, "a");
+      const send = async (part: number, body: Uint8Array | string) =>
+        serve(put(value(await files.signPart("a", id, part)).url, body as string));
+      const one = await send(1, new Uint8Array(5 * MIB));
+      expect((await send(2, "12345")).status).toBe(413);
+      const two = await send(2, "1234");
+      expect([one.status, two.status]).toEqual([200, 200]);
+      // Part 2 again, larger: refused, and the part it would have replaced still counts.
+      expect((await send(2, "12345")).status).toBe(413);
+      const parts = [one, two].map((res, i) => ({ part: i + 1, tag: res.headers.get("etag")! }));
+      expect(value(await files.finishUpload("a", id, parts)).size).toBe(5 * MIB + 4);
+    });
+
+    it("keeps a part whole when it is sent twice at once", async () => {
+      const { files, serve } = setup();
+      const id = await started(files, "a");
+      const { url } = value(await files.signPart("a", id, 1));
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const slow = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new TextEncoder().encode("sl")),
+        async pull(controller) {
+          await held;
+          controller.enqueue(new TextEncoder().encode("ow"));
+          controller.close();
+        },
+      });
+      // The slow send has begun when the quick one is done, and ends after it.
+      const late = serve(put(url, slow));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const quick = await serve(put(url, "quick"));
+      release();
+      const last = await late;
+      expect([quick.status, last.status]).toEqual([200, 200]);
+      const stale = await files.finishUpload("a", id, [{ part: 1, tag: quick.headers.get("etag")! }]);
+      expect(!stale.ok && stale.error.kind).toBe("invalid");
+      expect(value(await files.finishUpload("a", id, [{ part: 1, tag: last.headers.get("etag")! }])).size).toBe(4);
+      expect(await value(await files.get("a")).text()).toBe("slow");
+    });
+
+    it("reads a part number one way, whatever its spelling", async () => {
+      const { files, serve } = setup();
+      const id = await started(files, "a");
+      const signed = value(await files.signPart("a", id, 1));
+      for (const part of ["1e0", "1.0", "+1", " 1", "0x1", "-1", "0", "10001", "9".repeat(16)]) {
+        expect(await status(serve, put(change(signed.url, set("part", part)), "x"))).toBe(403);
+      }
+      // "01" is the number 1, the part that was signed, and no other.
+      const res = await serve(put(change(signed.url, set("part", "01")), "x"));
+      expect(res.status).toBe(200);
+      expect((await files.finishUpload("a", id, [{ part: 1, tag: res.headers.get("etag")! }])).ok).toBe(true);
+    });
+
+    it("does not let a download URL, or a URL of another storage, send a part", async () => {
+      const { files, serve } = setup();
+      const other = make({ secret: "another-secret-of-some-length" });
+      const id = await started(files, "a");
+      const theirs = await started(other, "a");
+      const down = value(await files.signDownload("a"));
+      const asPart = change(down.url, (u) => {
+        u.searchParams.set("method", "PUT");
+        u.searchParams.set("upload", id);
+        u.searchParams.set("part", "1");
+      });
+      expect(await status(serve, put(asPart, "x"))).toBe(403);
+      expect(await status(serve, put(value(await other.signPart("a", id, 1)).url, "x"))).toBe(403);
+      // An id from the other storage is no upload here.
+      expect(await status(serve, put(value(await files.signPart("a", theirs, 1)).url, "x"))).toBe(404);
+      const res = await files.finishUpload("a", theirs, [{ part: 1, tag: "x" }]);
+      expect(!res.ok && res.error.kind).toBe("not-found");
+      expect(await stored(files)).toEqual([]);
+    });
+
+    it("says 404 for a part of an upload that is not there", async () => {
+      const { files, serve } = setup();
+      const id = await started(files, "a");
+      await files.cancelUpload("a", id);
+      for (const upload of [id, "nope", "../../etc/passwd", "0".repeat(32)]) {
+        const signed = value(await files.signPart("a", upload, 1));
+        expect(await status(serve, put(signed.url, "x"))).toBe(404);
+      }
+      expect(await stored(files)).toEqual([]);
+    });
+
+    it("drops an upload nobody finished after 7 days", async () => {
+      const { files, serve, wait } = setup();
+      const id = await started(files, "a");
+      const tag = (await serve(put(value(await files.signPart("a", id, 1)).url, "x"))).headers.get("etag")!;
+      wait(7 * 24 * 60 * 60 - 1);
+      expect(await status(serve, put(value(await files.signPart("a", id, 2)).url, "y"))).toBe(200);
+      wait(1);
+      expect(await status(serve, put(value(await files.signPart("a", id, 3)).url, "z"))).toBe(404);
+      const res = await files.finishUpload("a", id, [{ part: 1, tag }]);
+      expect(!res.ok && res.error.kind).toBe("not-found");
+      expect(await stored(files)).toEqual([]);
+    });
+  });
+
   it("takes exactly the signed size", async () => {
     const { files, serve } = setup();
     const up = value(await files.signUpload("a", { size: 4 }));
@@ -435,6 +655,198 @@ describe("disk", () => {
     writeFileSync(join(root, `${hash("ghost")}.11111111-1111-4111-8111-111111111111.data`), "partial");
     expect(value(await files.list()).items).toEqual([{ key: "a", size: 1 }]);
     expect((await files.get("ghost")).ok).toBe(false);
+  });
+
+  describe("uploads in parts", () => {
+    const signing = (time: () => number) => ({ ...SIGNING, now: time });
+    async function sendTo(files: Storage, key: string, id: string, part: number, body: string) {
+      const signed = value(await files.signPart(key, id, part));
+      const res = await storageHandler(files)(new Request(signed.url, { method: "PUT", body }));
+      expect(res.status).toBe(200);
+      return { part, tag: res.headers.get("etag")! };
+    }
+
+    it.skipIf(process.platform === "win32")("keeps parts in files only their owner can read", async () => {
+      const root = folder();
+      const files = fsStorage(root, SIGNING);
+      const id = value(await files.startUpload("a")).uploadId;
+      await sendTo(files, "a", id, 1, "x");
+      const names = readdirSync(root);
+      expect(names.length).toBe(2);
+      expect(names.every((file) => file.startsWith(`${id}.`))).toBe(true);
+      expect(names.map((file) => statSync(join(root, file)).mode & 0o777)).toEqual([0o600, 0o600]);
+    });
+
+    it("leaves one file after a finish and nothing after a cancel", async () => {
+      const root = folder();
+      const files = fsStorage(root, SIGNING);
+      const id = value(await files.startUpload("a")).uploadId;
+      await sendTo(files, "a", id, 1, "first");
+      await sendTo(files, "a", id, 2, "never listed");
+      const one = await sendTo(files, "a", id, 1, "again");
+      expect(readdirSync(root).length).toBe(3); // the record and one file per part number
+      value(await files.finishUpload("a", id, [one]));
+      expect(readdirSync(root).every((f) => /^[0-9a-f]{64}(\.json|\.[0-9a-f-]{36}\.data)$/.test(f))).toBe(true);
+      expect(readdirSync(root).length).toBe(2);
+
+      const other = value(await files.startUpload("b")).uploadId;
+      await sendTo(files, "b", other, 1, "x");
+      value(await files.cancelUpload("b", other));
+      expect(readdirSync(root).length).toBe(2);
+    });
+
+    it("is carried on by a new instance", async () => {
+      const root = folder();
+      const first = fsStorage(root, SIGNING);
+      const id = value(await first.startUpload("a", { contentType: "text/plain", metadata: { m: "1" } })).uploadId;
+      const one = await sendTo(first, "a", id, 1, "x");
+      const second = fsStorage(root, SIGNING);
+      value(await second.finishUpload("a", id, [one]));
+      expect(value(await second.head("a"))).toEqual({ key: "a", size: 1, contentType: "text/plain", metadata: { m: "1" } });
+    });
+
+    it("removes uploads older than 7 days, and parts with no upload, at the next start", async () => {
+      const root = folder();
+      let time = Date.UTC(2030, 0, 1);
+      const files = fsStorage(root, signing(() => time));
+      const old = value(await files.startUpload("a")).uploadId;
+      await sendTo(files, "a", old, 1, "x");
+      time += 6 * 24 * 60 * 60 * 1000;
+      const young = value(await files.startUpload("b")).uploadId;
+      await sendTo(files, "b", young, 1, "y");
+      writeFileSync(join(root, `${"f".repeat(32)}.1.${"e".repeat(32)}.part`), "orphan");
+      await files.put("kept", "z");
+      time += 24 * 60 * 60 * 1000;
+      const now = value(await files.startUpload("c")).uploadId;
+      const left = readdirSync(root).filter((file) => !/^[0-9a-f]{64}\./.test(file));
+      const part = left.find((file) => file.startsWith(`${young}.1.`))!;
+      expect(left.sort()).toEqual([`${young}.upload.json`, `${now}.upload.json`, part].sort());
+      expect(await value(await files.get("kept")).text()).toBe("z");
+    });
+
+    it("keeps nothing of a part that is still arriving when the upload is finished", async () => {
+      const root = folder();
+      const files = fsStorage(root, SIGNING);
+      const serve = storageHandler(files);
+      const id = value(await files.startUpload("a")).uploadId;
+      const one = await sendTo(files, "a", id, 1, "x");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const slow = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new TextEncoder().encode("late")),
+        async pull(controller) {
+          await held;
+          controller.close();
+        },
+      });
+      const signed = value(await files.signPart("a", id, 2));
+      const late = serve(new Request(signed.url, { method: "PUT", body: slow, duplex: "half" } as RequestInit));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(readdirSync(root).some((file) => file.endsWith(".part.tmp"))).toBe(true);
+      expect(value(await files.finishUpload("a", id, [one])).size).toBe(1);
+      release();
+      expect((await late).status).toBe(404);
+      expect(readdirSync(root).every((f) => /^[0-9a-f]{64}(\.json|\.[0-9a-f-]{36}\.data)$/.test(f))).toBe(true);
+      expect(await value(await files.get("a")).text()).toBe("x");
+    });
+
+    it("looks through the folder once an hour at most", async () => {
+      const root = folder();
+      let time = Date.UTC(2030, 0, 1);
+      const files = fsStorage(root, signing(() => time));
+      const orphan = `${"f".repeat(32)}.1.${"e".repeat(32)}.part`;
+      value(await files.startUpload("a"));
+      writeFileSync(join(root, orphan), "orphan");
+      time += 60 * 60 * 1000 - 1;
+      value(await files.startUpload("b"));
+      expect(readdirSync(root)).toContain(orphan);
+      time += 1;
+      value(await files.startUpload("c"));
+      expect(readdirSync(root)).not.toContain(orphan);
+    });
+
+    it("removes what a write that died left a week ago, and nothing a file needs", async () => {
+      const root = folder();
+      const files = fsStorage(root, SIGNING);
+      await files.put("kept", "z");
+      const id = value(await files.startUpload("a")).uploadId;
+      const name = createHash("sha256").update("kept").digest("hex");
+      const uuid = "11111111-1111-4111-8111-111111111111";
+      const dead = [`${name}.${uuid}.data`, `${"0".repeat(64)}.${uuid}.data`, `${uuid}.tmp`];
+      const young = [`${"1".repeat(64)}.${uuid}.data`, `22222222-1111-4111-8111-111111111111.tmp`];
+      const arriving = `${id}.1.${"e".repeat(32)}.part.tmp`;
+      for (const file of [...dead, ...young, arriving]) writeFileSync(join(root, file), "half");
+      const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000 - 1000);
+      for (const file of [...dead, arriving, ...readdirSync(root).filter((f) => f.startsWith(name))]) {
+        utimesSync(join(root, file), weekAgo, weekAgo);
+      }
+      // A new instance, so the folder is looked through at its first start.
+      value(await fsStorage(root, SIGNING).startUpload("b"));
+      const left = readdirSync(root);
+      for (const file of dead) expect(left).not.toContain(file);
+      for (const file of [...young, arriving]) expect(left).toContain(file);
+      expect(await value(await files.get("kept")).text()).toBe("z");
+      // The part that never arrived whole goes with its upload.
+      value(await files.cancelUpload("a", id));
+      expect(readdirSync(root)).not.toContain(arriving);
+    });
+
+    it("does not join or list a part that is still arriving", async () => {
+      const root = folder();
+      const files = fsStorage(root, SIGNING);
+      const id = value(await files.startUpload("a")).uploadId;
+      const tag = "e".repeat(32);
+      writeFileSync(join(root, `${id}.1.${tag}.part.tmp`), "half");
+      const res = await files.finishUpload("a", id, [{ part: 1, tag }]);
+      expect(!res.ok && res.error.kind).toBe("invalid");
+      for (const prefix of ["", id, `${id}.`, `${id}.1.${tag}.part`]) {
+        expect(value(await files.list({ prefix })).items).toEqual([]);
+      }
+      for (const key of [id, `${id}.upload.json`, `${id}.1.${tag}.part.tmp`, `${id}.upload`]) {
+        expect((await files.get(key)).ok).toBe(false);
+      }
+    });
+
+    it("keeps the file that was there when a finish is over maxBytes", async () => {
+      const root = folder();
+      const wide = fsStorage(root, SIGNING);
+      const narrow = fsStorage(root, { ...SIGNING, maxBytes: 3 });
+      value(await narrow.put("a", "old"));
+      const id = value(await wide.startUpload("a")).uploadId;
+      const one = await sendTo(wide, "a", id, 1, "four");
+      const res = await narrow.finishUpload("a", id, [one]);
+      expect(!res.ok && res.error.kind).toBe("too-large");
+      expect(await value(await narrow.get("a")).text()).toBe("old");
+      expect(readdirSync(root).filter((file) => file.startsWith(id))).toEqual([]);
+    });
+
+    it("never takes the parts of an upload that starts while the folder is looked through", async () => {
+      const root = folder();
+      let time = Date.UTC(2030, 0, 1);
+      const files = fsStorage(root, signing(() => time));
+      for (let i = 0; i < 200; i++) writeFileSync(join(root, `${String(i).padStart(32, "a")}.1.${"e".repeat(32)}.part`), "");
+      for (let round = 0; round < 20; round++) {
+        time += 60 * 60 * 1000;
+        const looking = files.startUpload(`s${round}`);
+        const id = value(await files.startUpload(`r${round}`)).uploadId;
+        const one = await sendTo(files, `r${round}`, id, 1, "x");
+        value(await looking);
+        expect(value(await files.finishUpload(`r${round}`, id, [one])).size).toBe(1);
+      }
+    });
+
+    it("takes an upload id for a name and never for a path", async () => {
+      const root = folder();
+      const files = fsStorage(root, SIGNING);
+      writeFileSync(`${root}-id.upload.json`, JSON.stringify({ key: "a", metadata: {}, started: Date.now() }));
+      for (const id of [`../${folders - 1}-id`, "..", "a/b", "A".repeat(32), "0".repeat(31)]) {
+        const res = await files.finishUpload("a", id, [{ part: 1, tag: "x" }]);
+        expect(!res.ok && res.error.kind).toBe("not-found");
+        expect((await files.cancelUpload("a", id)).ok).toBe(true);
+      }
+      expect(readFileSync(`${root}-id.upload.json`, "utf8")).toContain('"key":"a"');
+      expect(readdirSync(root)).toEqual([]);
+    });
   });
 
   it("fails a read whose file was replaced, and never mixes two contents", async () => {
