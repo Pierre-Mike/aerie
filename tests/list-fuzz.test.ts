@@ -200,7 +200,7 @@ describe("list, checked against the in-memory evaluator on random input", () => 
     const leaks: string[] = [];
     const hidden: string[] = [];
     let compiled = 0;
-    for (let seed = 0; seed < 2500; seed += EVERY) {
+    for (let seed = 0; seed < 3000; seed += EVERY) {
       const rule = makeRule(seed);
       for (const auth of CALLERS) {
         const filter = compileRule(rule, { auth: auth ?? {} }, columns);

@@ -30,6 +30,7 @@ import { sql, type KyselyPlugin, type RawBuilder } from "kysely";
 import type { Platform } from "./platform.ts";
 import type { DynDb, Row, Session } from "./session.ts";
 import { TransactionError } from "./errors.ts";
+import { isOneRead } from "./read-sql.ts";
 
 export type Batch = NonNullable<Platform["batch"]>;
 type Statement = Parameters<Batch>[0][number];
@@ -60,19 +61,23 @@ const raise = (tag: string) => sql`coalesce(json_extract('{}', ${tag}), abs(-922
  */
 const GUARD_COLUMNS = 40;
 
-/** Hooks' `ctx.platform.db`: a raw write cannot join the batch, so it is refused. */
-const readOnly: KyselyPlugin = {
-  transformQuery: ({ node }) => {
-    if (node.kind === "SelectQueryNode") return node;
-    const raw = node as { kind: string; sqlFragments?: readonly string[] };
-    if (raw.kind === "RawNode" && /^\s*select\b/i.test(raw.sqlFragments?.[0] ?? "")) return node;
+/**
+ * Hooks' `ctx.platform.db`: a raw write cannot join the batch, so only one read
+ * at a time goes through. The compiled SQL is checked, raw parts included. It
+ * catches mistakes and is not a wall: `executeQuery` with SQL compiled
+ * elsewhere does not pass through a plugin.
+ */
+const readOnly = (db: DynDb): KyselyPlugin => ({
+  transformQuery: ({ node, queryId }) => {
+    const reading = node.kind === "SelectQueryNode" || node.kind === "RawNode";
+    if (reading && isOneRead(db.getExecutor().compileQuery(node, queryId).sql)) return node;
     throw new TransactionError(
       "only reads can go through ctx.platform.db on this platform, where a transaction is one batch: " +
-        "write through ctx.store",
+        "one SELECT at a time, and write through ctx.store",
     );
   },
   transformResult: async ({ result }) => result,
-};
+});
 
 /**
  * A value read from a column, as a parameter that compares equal to it. A blob
@@ -117,7 +122,7 @@ export class Unit implements Session {
     private readonly batch: Batch,
     private readonly probing: boolean,
   ) {
-    this.db = base.withPlugin(readOnly).withPlugin({
+    this.db = base.withPlugin(readOnly(base)).withPlugin({
       transformQuery: ({ node }) => {
         this.assertOpen();
         return node;

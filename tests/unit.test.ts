@@ -4,6 +4,7 @@
 // `batch` (Node, and Bun by tests/bun/store.spec.ts) and on a local D1.
 
 import { describe, it, expect } from "vitest";
+import { sql, type Kysely } from "kysely";
 import { nodeSqlitePlatform } from "../src/adapters/node-sqlite.ts";
 import { createStore, TransactionError, type TxStore } from "../src/engine/store.ts";
 import { defineConfig, defineEntity } from "../src/engine/entity.ts";
@@ -394,6 +395,57 @@ describe("unit of work: the probe", () => {
     };
     expect(await counts(true)).toEqual([1, 1, 1, 0, 0, 4]);
     expect(await counts(false)).toEqual([1, 1, 1, 0, 0, 1]);
+  });
+});
+
+describe("unit of work: ctx.platform.db takes one read at a time", () => {
+  /** Run `query` on the hook's db, and give the rows of logs and orders after. */
+  async function inHook(query: (db: Kysely<DB>) => Promise<unknown>) {
+    let outcome: unknown;
+    const { store, rows, platform } = setup({
+      afterCreate: async (_row, ctx) => {
+        outcome = await caught(query(ctx.platform.db as Kysely<DB>));
+      },
+    });
+    await platform.db.insertInto("logs").values({ id: "kept", text: "kept" }).execute();
+    expect((await store.orders.create({ ref: "a" }, system)).ok).toBe(true);
+    return { outcome, rows: await rows() };
+  }
+  const untouched = { orders: 1, lines: 0, logs: 1 };
+
+  it("refuses a second statement, and a WITH that does not end in a SELECT", async () => {
+    for (const query of [
+      (db: Kysely<DB>) => sql`select 1; delete from logs`.execute(db),
+      (db: Kysely<DB>) => sql`select 1 ; -- then
+        delete from logs`.execute(db),
+      (db: Kysely<DB>) => sql`select ';' as a; delete from logs`.execute(db),
+      (db: Kysely<DB>) => sql`with x as (select 1) delete from logs`.execute(db),
+      (db: Kysely<DB>) => sql`with x as (select 1) insert into logs select 'r', 'r'`.execute(db),
+      (db: Kysely<DB>) => sql`with x as (delete from logs returning *) select * from x`.execute(db),
+      (db: Kysely<DB>) => sql`/* select */ delete from logs`.execute(db),
+      // A raw part of a built query is checked with the rest of it.
+      (db: Kysely<DB>) => db.selectFrom("logs").selectAll().where(sql<boolean>`1; delete from logs`).execute(),
+    ]) {
+      const { outcome, rows } = await inHook(query);
+      expect(outcome).toBeInstanceOf(TransactionError);
+      expect((outcome as Error).message).toContain("only reads can go through ctx.platform.db");
+      expect(rows).toEqual(untouched);
+    }
+  });
+
+  it("lets through one SELECT, with or without WITH, whatever its text holds", async () => {
+    for (const query of [
+      (db: Kysely<DB>) => sql`select 'a; delete from logs' as "x;y"`.execute(db),
+      (db: Kysely<DB>) => sql`  -- one; comment
+        select 1;`.execute(db),
+      (db: Kysely<DB>) => sql`with x(v) as (select replace(text, 'k', 'K') from logs) select v from x`.execute(db),
+      (db: Kysely<DB>) => db.with("x", (q) => q.selectFrom("logs").select("text")).selectFrom("x").selectAll().execute(),
+      (db: Kysely<DB>) => db.selectFrom("logs").selectAll().where("text", "=", "; delete").execute(),
+    ]) {
+      const { outcome, rows } = await inHook(query);
+      expect(outcome).toBeUndefined();
+      expect(rows).toEqual(untouched);
+    }
   });
 });
 
