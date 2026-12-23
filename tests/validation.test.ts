@@ -473,7 +473,11 @@ describe("fieldsFrom", () => {
 
   it("leaves an SQL default to the database", () => {
     // drizzle-orm's own `sql`, not Kysely's.
-    const at = text("at").notNull().default(drizzleSql`CURRENT_TIMESTAMP`);
-    expect(fieldsFrom(sqliteTable("u", { at }))["at"]).toEqual({ type: "string", required: false });
+    const id = text("id").primaryKey();
+    const at = text("at").default(drizzleSql`CURRENT_TIMESTAMP`);
+    expect(fieldsFrom(sqliteTable("u", { id, at }))["at"]).toEqual({ type: "string", required: false });
+    // On a notNull column the row from `create` would lack a value its type promises.
+    const set = text("set").notNull().default(drizzleSql`CURRENT_TIMESTAMP`);
+    expect(() => fieldsFrom(sqliteTable("v", { id, set }))).toThrow(/column "set" of table "v" is notNull with an SQL default/);
   });
 });
