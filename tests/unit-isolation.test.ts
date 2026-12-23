@@ -622,6 +622,23 @@ describe("isolation: errors that are not recognised fail closed", () => {
   });
 });
 
+describe("isolation: how many writes are probed", () => {
+  it("`probeLimit` sets it, 25 when left out", async () => {
+    const batchesFor = async (probeLimit: number | undefined, writes: number) => {
+      const { platform, batches } = setup();
+      const store = createStore<DB>(config(), { ...platform, probeLimit });
+      await store.transaction(async (tx: TxStore<DB>) => {
+        for (let i = 0; i < writes; i++) await tx.things.create({ name: `t${i}` }, system);
+      });
+      return batches.length; // the probes, and the commit
+    };
+    expect(await batchesFor(0, 4)).toBe(1);
+    expect(await batchesFor(2, 4)).toBe(3);
+    expect(await batchesFor(undefined, 27)).toBe(26);
+    if (!onD1) expect(await batchesFor(40, 42)).toBe(41);
+  });
+});
+
 describe("isolation: what the probe costs", () => {
   /** Batches and statements sent by a block of `writes` creates after one read. */
   async function cost(writes: number, probe: boolean) {

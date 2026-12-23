@@ -453,7 +453,7 @@ D1 has atomic batches and no interactive transactions, so aerie runs a transacti
 
 1. The block runs, and its checks (validation, row rules, relations, hooks) run in JavaScript as on SQLite. Each write is queued, not sent.
 2. Every row read by id gets a guard in the batch: the row is still exactly what was read. Every `belongsTo` target gets one: the row exists. A failed guard aborts the whole batch.
-3. At each of the first 25 writes, the queue plus that write is tried in a batch that is always undone (the probe), so a unique conflict or a NOT NULL refusal comes back from the write, as on SQLite.
+3. At each of the first 25 writes (`probeLimit`), the queue plus that write is tried in a batch that is always undone (the probe), so a unique conflict or a NOT NULL refusal comes back from the write, as on SQLite.
 4. When the block returns, guards and writes are sent as one batch. All of them land, or none.
 
 What a block that commits can rely on: all of its writes landed together, every row it read by id through `tx` or wrote to was at the commit exactly what it read (every column, blobs included), and every `belongsTo` target it checked was still there. So a read-modify-write of a row by id loses no update, and a row rule that passed still held for the row that was written.
@@ -475,7 +475,7 @@ How this differs from SQLite:
 - **After hooks run before the commit**, which can still fail if a guard does. So an email sent or a file written by an `afterCreate`, `afterUpdate` or `afterDelete` can be for a write that then comes back as `conflict` and was never saved. On SQLite a hook's side effect can also outlive a rollback, but only when a later step throws; on D1 another request is enough. Do such work after the write returned `ok`, not in a hook.
 - **A value that cannot be compared stops the write.** An integer beyond 2^53 that a JavaScript number cannot hold exactly loses digits when read, so a row holding one cannot be checked: every write to it, and every block that read it, is refused with `conflict` (the message says so). Fields of type `int` never hold one; a column filled by other code can.
 
-The probe costs one round trip per write (none for a single write with no after hook), and each one sends the guards and the whole queue again. So only the first 25 writes of a block are probed. From the 26th on, and for every write with the probe off (`cloudflarePlatform(env.DB, env.BUCKET, { probe: false })`), a conflict shows only at the commit: the write reports success, its after hooks run, and the block rejects (a single write still returns the failed `Result`). Statements sent by a block that reads one row and then makes n creates, measured in `tests/unit-isolation.test.ts`:
+The probe costs one round trip per write (none for a single write with no after hook), and each one sends the guards and the whole queue again. So only the first 25 writes of a block are probed; `cloudflarePlatform(env.DB, env.BUCKET, { probeLimit: 50 })` (or `Platform.probeLimit`) changes the number. Past it, and for every write with the probe off (`cloudflarePlatform(env.DB, env.BUCKET, { probe: false })`), a conflict shows only at the commit: the write reports success, its after hooks run, and the block rejects (a single write still returns the failed `Result`). Statements sent by a block that reads one row and then makes n creates, measured in `tests/unit-isolation.test.ts`:
 
 | Writes | Probe on: batches, statements | Probe off: batches, statements |
 |---|---|---|

@@ -14,6 +14,7 @@
 - On D1 a transaction is one atomic batch: writes are queued, and guards abort the batch if a row that was read has changed (`conflict`) or a relation target is gone. `Platform.transactions` can be `"batch"`, with `Platform.batch` and `Platform.probe`; `cloudflarePlatform(d1, r2, { probe: false })` skips the trial batch per write, which only the first 25 writes of a block get. Inside a transaction on D1, `list` and `include` reject on a table with a write waiting, and `ctx.platform.db` is read-only. See "Transactions on D1" in the README. The guards rely on SQLite's `bad JSON path` error text, verified on local D1 only.
 - A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
 - CI: type check, tests on Node, on Bun and on a local Cloudflare D1, and a check that installs the packed tarball.
+- `Platform.probeLimit` and `cloudflarePlatform(d1, r2, { probeLimit })` set how many writes of a block get the early check (default 25).
 - `test:d1` runs the store, route and HTTP suites on a local D1 through miniflare.
 - `llms.txt`, a one-page reference for coding agents, shipped in the package. A test keeps its export and error-kind lists equal to the code and runs its examples.
 - `testStore` and `seed` in `aerie/testing`: a store on an in-memory database with tables made from the config.

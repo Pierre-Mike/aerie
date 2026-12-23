@@ -676,9 +676,10 @@ describe("batch platforms", () => {
       prepare: (text: string) => ({ bind: (...params: unknown[]) => ({ text, params }) }),
       batch: async (statements: unknown[]) => void sent.push(...statements),
     };
-    const platform = cloudflarePlatform<DB>(d1 as never, undefined, { probe: false });
+    const platform = cloudflarePlatform<DB>(d1 as never, undefined, { probe: false, probeLimit: 3 });
     expect(platform.transactions).toBe("batch");
     expect(platform.probe).toBe(false);
+    expect(platform.probeLimit).toBe(3);
     await platform.batch!([{ sql: "select ?", parameters: [1] }]);
     expect(sent).toEqual([{ text: "select ?", params: [1] }]);
     await expect(platform.db.transaction().execute(async () => {})).rejects.toThrow(

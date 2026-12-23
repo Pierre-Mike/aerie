@@ -12,7 +12,7 @@
 //   - The probe sends the same plus the next write plus a statement that always
 //     fails. Nothing is kept, and the error says whether the write would work, so
 //     a unique conflict comes back at the write, before any after hook. Each
-//     probe resends the queue, so only the first PROBED_WRITES writes get one.
+//     probe resends the queue, so only the first writes get one (`probeLimit`).
 //
 // A guard is named by its error: SQLite's "bad JSON path" message quotes the
 // path, and the path is the guard's tag. A tag holds a random name made for this
@@ -45,8 +45,8 @@ export class GuardError extends Error {
   }
 }
 
-/** How many writes of one unit are probed. Write k resends the k - 1 before it. */
-export const PROBED_WRITES = 25;
+/** How many writes of one unit are probed by default. Write k resends the k - 1 before it. */
+const PROBED_WRITES = 25;
 /** What the error of `raise` looks like when the tag in it is lost or unknown. */
 const RAISED = /JSON path|integer overflow/i;
 /**
@@ -121,6 +121,7 @@ export class Unit implements Session {
     private readonly base: DynDb,
     private readonly batch: Batch,
     private readonly probing: boolean,
+    private readonly probeLimit: number = PROBED_WRITES,
   ) {
     this.db = base.withPlugin(readOnly(base)).withPlugin({
       transformQuery: ({ node }) => {
@@ -236,7 +237,7 @@ export class Unit implements Session {
     const taken = this.turn.then(async () => {
       this.assertOpen();
       // The commit of a last write says what a probe would.
-      if (this.probing && !last && this.probed < PROBED_WRITES) {
+      if (this.probing && !last && this.probed < this.probeLimit) {
         this.probed++;
         await this.probe(statement);
       }

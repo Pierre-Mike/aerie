@@ -29,9 +29,16 @@ export interface Platform<DB = unknown> {
   /**
    * "batch" only, default true: first try each write of a transaction in a batch
    * that is undone, so a conflict shows at the write. A round trip a write, for
-   * the first 25 writes of a transaction; later ones are checked at the commit.
+   * the first `probeLimit` writes of a transaction; later ones are checked at
+   * the commit.
    */
   probe?: boolean;
+  /**
+   * "batch" only: how many writes of one transaction are tried early, default
+   * 25. Each try resends the writes before it, so the statements sent grow with
+   * the square of this.
+   */
+  probeLimit?: number;
   /**
    * "interactive" only: runs a block so that a query on `db` from inside it
    * throws, not hangs. With it set, a call on the outer store from inside a block

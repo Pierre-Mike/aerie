@@ -143,6 +143,7 @@ function batched(
   db: DynDb,
   batch: Batch,
   probe: boolean,
+  probeLimit: number | undefined,
   refusalOf: (error: unknown) => Refusal | null,
 ): Transactions {
   const marker = blockMarker(db);
@@ -150,7 +151,7 @@ function batched(
     refuseInside: marker.refuseInside,
     run: <T>(work: Work<T>, refused?: (refusal: Refusal) => T) =>
       unwrapRollback<T>(async () => {
-        const unit = new Unit(db, batch, probe);
+        const unit = new Unit(db, batch, probe, probeLimit);
         const value = await judged((scope) => work(unit, scope), marker.run, () => unit.end());
         try {
           await unit.commit();
@@ -177,5 +178,5 @@ export function transactionsOf<DB>(
   if (platform.transactions === "interactive") return interactive(db, platform.isolate);
   if (platform.transactions !== "batch") return null;
   if (!platform.batch) throw new Error('a platform with transactions: "batch" needs a `batch` function');
-  return batched(db, platform.batch, platform.probe ?? true, refusalOf);
+  return batched(db, platform.batch, platform.probe ?? true, platform.probeLimit, refusalOf);
 }
