@@ -203,7 +203,67 @@ An adapter builds the `Platform` (database and storage) the engine runs on.
 | `aerie/adapters/node-sqlite` | Node | better-sqlite3, an optional peer dependency: install it yourself |
 | `aerie/adapters/bun-sqlite` | Bun | `bun:sqlite`, built in, no native build |
 
-`aerie/adapters/fs-storage` adds file or in-memory storage for the SQLite adapters.
+The SQLite adapters come with in-memory storage. `aerie/db` is a second name for the package root, beside `aerie/storage`.
+
+## Storage
+
+`aerie/storage` keeps files. It imports nothing from the database side. User files move by signed URL, so their bytes never pass through your server:
+
+```ts
+const files = platform.storage.scope(`users/${userId}`);
+
+// 1. The server signs, and the client sends the file straight to storage.
+const up = await files.signUpload(id, { contentType, size, maxBytes: 10_000_000 });
+// client: await fetch(up.value.url, { method: up.value.method, headers: up.value.headers, body: file })
+
+// 2. The server confirms the file landed, and records what it needs.
+const info = await files.head(id); // info.value.size, info.value.contentType
+
+// 3. To read it back, sign a download.
+const down = await files.signDownload(id, { downloadName: "report.pdf" });
+```
+
+`put` and `get` are there too, for small files the server makes itself and for tests.
+
+| Adapter | Make one | Signed URLs |
+|---|---|---|
+| R2 (`aerie/storage/r2`) | `r2Storage(bucket, { accountId, bucketName, accessKeyId, secretAccessKey })` | Presigned on R2's S3 API. Without the four values the two sign calls fail with `signing-not-configured`; the rest uses the binding and works |
+| Disk (`aerie/storage/fs`) | `fsStorage("./files", { baseUrl, secret })` | Served by `storageHandler(files)`. Without `baseUrl` and `secret`, `signing-not-configured` |
+| Memory (`aerie/storage`) | `memoryStorage()` | Served by `storageHandler(files)`, with a random secret unless you pass one |
+
+On Cloudflare, `cloudflarePlatform(d1, bucket, { signing })` builds the R2 storage for you. For R2, browsers also need a CORS rule on the bucket that allows `PUT` from your origin with the `content-type` header. For memory and disk, mount the handler where `baseUrl` points, with no auth in front, because the signature is the credential:
+
+```ts
+const serve = storageHandler(files);
+app.all("/_storage/*", (c) => serve(c.req.raw));
+```
+
+The calls are `put`, `get`, `head`, `list`, `delete`, `signUpload`, `signDownload` and `scope`. Each but `scope` resolves to `{ ok: true, value }` or `{ ok: false, error: { kind, message } }`, with the kinds `invalid-key`, `invalid`, `not-found`, `too-large`, `signing-not-configured` and `backend`. `list` is ordered by the UTF-8 bytes of the key, takes a limit from 1 to 200 (default 50) and returns `nextCursor`. The content of a file from `get` is read once.
+
+### Key rules
+
+The same for every adapter. A key:
+
+- is not empty and is at most 1,024 bytes, the scope's prefix included
+- has no `.` or `..` segment, no empty segment (`//` or a trailing `/`) and no leading `/`
+- has no backslash, control character or unpaired surrogate
+
+Nothing is decoded: `%2e%2e` is six ordinary characters. `scope(prefix)` gives a storage whose keys are all under `prefix/`, and scopes nest. It throws on a prefix that breaks the rules. If an id you put in a prefix can contain `/`, encode it, or one user's scope can sit inside another's.
+
+### Limits
+
+- A signed upload takes a content type (when you pass one) and an exact `size` (when you pass one). R2 cannot cap the size of a presigned `PUT` any other way, so `maxBytes` is not enforced there: check `head` after the upload and delete what is too big. Memory and disk enforce it.
+- A signed URL works for anyone who has it until it expires (15 minutes by default, 7 days at most).
+- `put` with a stream on R2 holds the whole stream in memory, up to `maxBytes`, because R2 needs the length first.
+- The disk adapter reads every record on each `list`, and reading a file that is replaced or deleted meanwhile fails. It is for development and small installs.
+
+The database and storage are independent on purpose. A `file` field is a string key, deleting a row never deletes a file, and your app decides when a file goes. Hooks have the storage, so one line does it:
+
+```ts
+hooks: { afterDelete: async (row, ctx) => { await ctx.platform.storage?.delete(row.path as string); } },
+```
+
+Storage is not part of a database transaction: if a write rolls back, or a D1 batch fails at the commit, a file a hook already deleted stays deleted.
 
 ## Custom routes
 
@@ -559,7 +619,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-363 tests pass on Node and 245 on Bun. On a local D1, 310 pass: the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
+485 tests pass on Node and 366 on Bun. On a local D1 and R2, 349 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL
@@ -568,7 +628,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 - Lifecycle hooks — beforeCreate / afterCreate / beforeUpdate / afterUpdate / beforeDelete / afterDelete
 - Custom routes via `defineRoute` (one file per handler), composed in `cfg.routes`
 - JWT verify — HS256 shared secret or remote JWKS (Clerk / Auth0 / Better-Auth)
-- Storage — Platform.storage (R2 on CF, FS / memory on Node) + sample upload route
+- Storage — `aerie/storage`: signed uploads and downloads, R2, disk and memory adapters, sample upload and download routes
 - Typed client — `createClient<DB>()` derives shapes from the config
 - Test kit — `testStore` and `seed` in `aerie/testing`; a one-page reference in `llms.txt`
 - In-process store — `createStore<DB>()` runs the same engine without HTTP; CRUD routes optional via `buildApp(cfg, platform, { crud: false })`

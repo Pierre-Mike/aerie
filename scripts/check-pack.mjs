@@ -9,13 +9,15 @@
 //   4. every file an export condition names is in the tarball,
 //   5. without dist/, as after a Bun git install, Bun runs the sources and the
 //      type checker reads them,
-//   6. the test kit makes a store on each runtime's own SQLite, and llms.txt ships.
+//   6. the test kit makes a store on each runtime's own SQLite, and llms.txt ships,
+//   7. `aerie/storage` bundles without the database side or any Node module.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
@@ -119,6 +121,24 @@ function assertTargets(dir) {
   }
   if (missing.length) fail(`exports name files that are not in the tarball:\n  ${missing.join("\n  ")}`);
   console.log("ok   every export condition names a file in the tarball");
+}
+
+async function assertStorageAlone(dir) {
+  const result = await build({
+    stdin: { contents: 'export * from "aerie/storage";', resolveDir: dir },
+    bundle: true,
+    format: "esm",
+    platform: "neutral", // a node: import would fail to resolve
+    minify: true,
+    metafile: true,
+    write: false,
+    absWorkingDir: dir,
+  });
+  const other = Object.keys(result.metafile.inputs).filter(
+    (file) => file !== "<stdin>" && !file.includes("node_modules/aerie/dist/storage/"),
+  );
+  if (other.length) fail(`aerie/storage pulls in ${other.join(", ")}`);
+  console.log(`ok   aerie/storage bundles alone (${result.outputFiles[0].contents.byteLength} bytes minified)`);
 }
 
 // A Bun git install has no dist/: Bun does not run `prepare`. Remove dist/ to
@@ -225,6 +245,7 @@ try {
 
   console.log("\n# without the optional peers");
   importAll(consumer, exportsList.filter((s) => !needsPeer.includes(s)));
+  await assertStorageAlone(consumer);
   writeFileSync(join(consumer, "smoke.ts"), smoke);
   run("bun", ["smoke.ts"], consumer);
   writeFileSync(join(consumer, "kit.ts"), kit);

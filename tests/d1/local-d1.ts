@@ -5,7 +5,7 @@
 
 import { Miniflare } from "miniflare";
 import { cloudflarePlatform } from "../../src/adapters/cloudflare.ts";
-import { memoryStorage } from "../../src/adapters/fs-storage.ts";
+import { memoryStorage } from "../../src/storage/memory.ts";
 import type { Platform } from "../../src/engine/platform.ts";
 
 // Starting miniflare is slow and a D1 binding in a running one is cheap, so one

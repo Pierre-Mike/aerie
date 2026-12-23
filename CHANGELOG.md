@@ -2,8 +2,16 @@
 
 ## Unreleased
 
+### Security
+
+- `fsStorage` joined keys to its folder with no check, so a key holding `..` could read, write or delete files outside it. Every adapter now refuses such keys, and the disk adapter names files by a hash of the key and does not follow symlinks in its folder.
+
 ### Added
 
+- `aerie/storage`: one storage contract (`put`, `get`, `head`, `list`, `delete`, `signUpload`, `signDownload`, `scope`) with adapters for memory, disk (`aerie/storage/fs`) and R2 (`aerie/storage/r2`), and `storageHandler` to serve the signed URLs of memory and disk. It does not import the database side. The same test suite runs on all three.
+- `aerie/db`, a second name for the package root.
+- Hooks get the storage as `ctx.platform.storage`, as routes do.
+- `cloudflarePlatform(d1, r2, { signing })` takes the R2 S3 credentials for signed URLs. The R2 signing is checked against AWS's published examples, not yet against real R2.
 - In-process store: `createStore` runs the entities without HTTP, and `buildApp(cfg, platform, { crud: false })` turns the generated routes off.
 - `createVerifier` in `aerie/auth` to check a token, and `testToken` and `testAuth` in `aerie/testing`.
 - `bun:sqlite` adapter (`aerie/adapters/bun-sqlite`).
@@ -25,6 +33,10 @@
 
 ### Changed
 
+- `Platform.storage` is now the `aerie/storage` contract, which breaks the old shape. `put` takes `{ contentType, metadata }` instead of a content type, every call returns a result, and `get` returns the file with its content type and metadata instead of the bytes.
+- `signedUrl` is gone (on disk it returned a `file://` path). Use `signDownload` and `signUpload`.
+- Files written by the old `fsStorage` are not read by the new one, which lays its folder out by hash.
+- `aerie/adapters/fs-storage` still exports `fsStorage` and `memoryStorage`.
 - On D1 (`cloudflarePlatform`), single writes used to run statement by statement with no transaction. They are now one atomic batch with their hooks, as on SQLite, which changes what existing D1 code sees:
   - Returned where it used to succeed: `update` and `delete` return `conflict` (HTTP 409) when the row was changed or deleted by another request between the read and the commit, and `create` or `update` return `relation-not-found` when a `belongsTo` target was deleted meanwhile. Nothing is retried.
   - Thrown as `TransactionError` in a hook that used to run: a write through `ctx.platform.db` (any query that is not a select); `list`, or `include` of a table, after the write or an earlier hook wrote to that table (an `afterCreate` listing its own entity); a call on the outer `store` (noticed only with the `nodejs_compat` or `nodejs_als` flag); `ctx.store` or `ctx.platform.db` kept and used after the write returned; and a failed `ctx.store` write that the hook ignores.

@@ -46,7 +46,7 @@ const ticked = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1
 
 describe("llms.txt names", () => {
   // "- `aerie/x`: `name`, ..." entries, which may wrap onto indented lines.
-  const section = doc.split("\n## Every export\n")[1] ?? "";
+  const section = (doc.split("\n## Every export\n")[1] ?? "").split("\n## ")[0]!;
   const listed = new Map(
     section
       .split(/^- /m)
@@ -79,6 +79,7 @@ describe("llms.txt names", () => {
   it.each([
     ["Store error kinds:", "aerie", "StoreErrorKind"],
     ["Auth error kinds:", "aerie/auth", "AuthErrorKind"],
+    ["Storage error kinds:", "aerie/storage", "StorageErrorKind"],
   ])("'%s' lists exactly the kinds", (label, module, type) => {
     const line = doc.split("\n").find((l) => l.startsWith(`- ${label}`)) ?? "";
     expect(ticked(line).sort()).toEqual(kinds(module, type).sort());
