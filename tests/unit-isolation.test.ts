@@ -115,7 +115,7 @@ describe("isolation: two blocks on one row", () => {
     expect(await all("things")).toMatchObject([{ name: `by ${winner}` }]);
   });
 
-  it("update against delete, and delete against delete: one commits, whichever goes first", async () => {
+  it("update against delete, and delete against delete: exactly one commits, and the state is its own", async () => {
     for (const [first, second] of [["update", "delete"], ["delete", "update"], ["delete", "delete"]] as const) {
       const { store, all, made } = setup();
       const { id } = await made(store.counters.create({ n: 0 }, system));
@@ -132,9 +132,10 @@ describe("isolation: two blocks on one row", () => {
       const { won, lost } = outcomes(done);
       expect([won, lost.length]).toEqual([1, 1]);
       expect(lost[0].cause).toMatchObject({ kind: "conflict" });
-      // Blocks commit in the order they were started here.
-      expect(await all("counters")).toMatchObject(first === "update" ? [{ n: 7 }] : []);
-      expect(await all("things")).toMatchObject([{ name: first }]);
+      // Either may win: production D1 does not commit in the order they were started.
+      const winner = (done.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<string>).value;
+      expect(await all("counters")).toMatchObject(winner === "update" ? [{ n: 7 }] : []);
+      expect(await all("things")).toMatchObject([{ name: winner }]);
     }
   });
 
@@ -149,12 +150,15 @@ describe("isolation: two blocks on one row", () => {
           expect(res.ok).toBe(true);
           await tx.things.create({ name: `by ${n}` }, system);
           await meet();
+          return n;
         });
-      const { won, lost } = outcomes(await Promise.allSettled([block(1), block(2)]));
+      const done = await Promise.allSettled([block(1), block(2)]);
+      const { won, lost } = outcomes(done);
       expect([won, lost.length]).toEqual([1, 1]);
       expect(lost[0].cause).toMatchObject({ kind: "conflict" });
-      expect(await all("counters")).toMatchObject([{ id: "same", n: 1 }]);
-      expect(await all("things")).toMatchObject([{ name: "by 1" }]);
+      const winner = (done.find((r) => r.status === "fulfilled") as PromiseFulfilledResult<number>).value;
+      expect(await all("counters")).toMatchObject([{ id: "same", n: winner }]);
+      expect(await all("things")).toMatchObject([{ name: `by ${winner}` }]);
     }
   });
 

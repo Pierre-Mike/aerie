@@ -8,6 +8,13 @@
 
 - Storage content types must be visible ASCII and metadata names `a-z`, `0-9`, `-` and `_`, on every adapter. The disk adapter makes its files readable by their owner only. A scoped storage holds no reference to the storage around it.
 
+### Changed (breaking)
+
+- A field may be `unique: true`, and `fieldsFrom` sets it for a Drizzle column with `.unique()`; a duplicate is `conflict`, and `testStore` makes the index. The first write of such an entity throws if the table has no unique index on the column; it wrote before. To upgrade: create the index (the error holds the SQL), after removing duplicates.
+- An included `hasMany` holds at most 200 rows per parent, in the target's default order, with `<name>NextCursor` beside it; it held every row, in no set order. To upgrade: where `<name>NextCursor` is not `null`, read on with `list` (`where` on the foreign key, and that cursor), and index `(fk, createdAt, id)`. A field or relation already called `<name>NextCursor` has to be renamed.
+- A `datetime` takes an ISO 8601 date-time with a zone, or a `Date`, and is stored and read back as `YYYY-MM-DDTHH:mm:ss.sssZ` (UTC), also in `where`, defaults and hook results; a date alone or a time without a zone is `invalid`, and was stored as sent. To upgrade: send a zone, and rewrite each datetime column once: `UPDATE t SET c = strftime('%Y-%m-%dT%H:%M:%fZ', c)` (it reads a value without a zone as UTC and a date alone as midnight UTC, so check that is what you meant). A rule compares the stored text, so `createStore` now throws for a datetime literal in a rule that is not in the stored form, and says what to write.
+- `list` with no `orderBy` returns the newest rows first (`-createdAt`, then `id`) on entities with `timestamps: true`; it was `id` order. To upgrade: pass `orderBy: "id"` for the old order, restart paging (a cursor from the old default is `invalid`), and create an index on `("createdAt", "id")`.
+
 ### Added
 
 - `aerie/storage`: one storage contract (`put`, `get`, `head`, `list`, `delete`, `signUpload`, `signDownload`, `scope`) with adapters for memory, disk (`aerie/storage/fs`) and R2 (`aerie/storage/r2`), and `storageHandler` to serve the signed URLs of memory and disk. It does not import the database side. The same test suite runs on all three.
@@ -32,6 +39,7 @@
 
 ### Fixed
 
+- Entities declared inside the `entities` list of `defineConfig` lost `createdAt` and `updatedAt` from their row types when there were two or more. They are typed like entities declared on their own.
 - With no `dist/` (a Bun git install), the sources type-check under `exactOptionalPropertyTypes` and `noPropertyAccessFromIndexSignature`, with a `lib` below ES2022, in a Workers project with no Node types, and with `bun init`'s types when `aerie/client` is imported. CI checks this.
 - `bun run build` no longer needs a POSIX shell.
 - A `{ rule }` policy on `create` was never checked, so any caller, anonymous included, could create rows. The rule is now checked against the row about to be written, and a caller it refuses gets `forbidden` (403).

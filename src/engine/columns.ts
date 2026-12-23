@@ -18,6 +18,10 @@ export function columnsOf(entity: EntityDef): Columns {
   return columns;
 }
 
+/** The order of a list that names none: newest first where rows are dated, else by id. */
+export const defaultSort = (entity: EntityDef): { field: string; desc: boolean } =>
+  entity.timestamps ? { field: "createdAt", desc: true } : { field: "id", desc: false };
+
 /** A value as it is stored: SQLite has no boolean, so bools are 1 or 0. */
 export const stored = (value: unknown): unknown =>
   typeof value === "boolean" ? Number(value) : value;

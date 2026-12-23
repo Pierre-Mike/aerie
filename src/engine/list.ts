@@ -13,8 +13,8 @@ type Eb = ExpressionBuilder<any, any>;
  * does not fill the page doubles the next one, up to SCAN_MAX, so a rule that
  * allows few rows costs a handful of queries, not one per hundred rows.
  */
-const SCAN_BATCH = 100;
-const SCAN_MAX = 10_000;
+export const SCAN_BATCH = 100;
+export const SCAN_MAX = 10_000;
 
 /**
  * `column in (...)` with the whole list bound as one JSON parameter, so a long

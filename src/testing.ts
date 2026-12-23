@@ -15,6 +15,7 @@ import type { Kysely } from "kysely";
 import { SignJWT } from "jose";
 import { createStore, type Result, type Store } from "./engine/store.ts";
 import { spec } from "./engine/validate.ts";
+import { uniqueFields } from "./engine/unique.ts";
 import type { Platform } from "./engine/platform.ts";
 import type { Auth, Cfg, DbOf, EntityDef, FieldType, InputOf } from "./engine/types.ts";
 
@@ -41,6 +42,13 @@ async function createTable(db: Kysely<any>, name: string, entity: EntityDef): Pr
   }
   for (const field of managed) table = table.addColumn(field, "text", (c) => c.notNull());
   await table.execute();
+  for (const field of uniqueFields(entity)) {
+    await db.schema.createIndex(`${name}_${field}_unique`).unique().on(name).column(field).execute();
+  }
+  // What the default list order reads.
+  if (entity.timestamps) {
+    await db.schema.createIndex(`${name}_createdAt_id`).on(name).columns(["createdAt", "id"]).execute();
+  }
 }
 
 /** The SQLite adapter of the runtime we are on. The other one is never loaded. */
@@ -61,8 +69,8 @@ async function memoryPlatform<DB>(): Promise<Platform<DB>> {
 /**
  * A new, empty database in memory with a table for every entity of `config`,
  * and a store on it. Uses `bun:sqlite` on Bun and better-sqlite3 (install it)
- * on Node. The tables have no foreign keys and no unique constraints other
- * than `id`; the store still checks `belongsTo` targets itself.
+ * on Node. The tables have a unique index for each `unique` field and no
+ * foreign keys; the store checks `belongsTo` targets itself.
  */
 export async function testStore<C extends Cfg>(
   config: C,

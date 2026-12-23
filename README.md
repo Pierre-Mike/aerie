@@ -455,11 +455,17 @@ if (res.ok) {
 | Option | Meaning |
 |---|---|
 | `where` | A value means equality; `{ in: [...] }`, `gt`, `gte`, `lt`, `lte` otherwise. All conditions are joined with AND. `null` (or `{ null: true }`) finds unset optional fields, `{ null: false }` the set ones. Bools take equality, `in` and `null`. An empty `in` matches nothing; a condition that is `undefined` is left out |
-| `orderBy` | One field, `"title"` ascending or `"-title"` descending, with `id` as tie-breaker. Default `"id"` |
+| `orderBy` | One field, `"title"` ascending or `"-title"` descending, with `id` as tie-breaker. Default `"-createdAt"` with `timestamps: true` (newest first), else `"id"` |
 | `limit` | Default 50, at most 200. Anything else is `invalid` |
 | `cursor` | The `nextCursor` of the page before, with the same `orderBy`. Anything else is `invalid` |
 
-The fields you can filter and sort on are the entity's `fields`, `id`, and with `timestamps: true` `createdAt` and `updatedAt`. An unknown field or a value of the wrong type is `invalid`, with `fields` naming it. `datetime` fields compare as text, so keep them in one format and zone. Paging continues after the last row's sort value and id, not by offset, so rows added or removed between pages do not shift it.
+The fields you can filter and sort on are the entity's `fields`, `id`, and with `timestamps: true` `createdAt` and `updatedAt`. An unknown field or a value of the wrong type is `invalid`, with `fields` naming it. A `datetime` value in `where` is normalised like a written one (see [Validation](#validation)). Over HTTP, write the `+` of an offset as `%2B`; the typed client does. Paging continues after the last row's sort value and id, not by offset, so rows added or removed between pages do not shift it. A cursor is that place in an order and nothing more. Passed with another `where` or by another caller it continues from the same place in that list, and shows only rows that list holds.
+
+With `timestamps: true`, the default order reads `createdAt`, then `id`. `testStore` creates the index for it. You create your production tables, so add it there too:
+
+```sql
+CREATE INDEX "orders_createdAt_id" ON "orders" ("createdAt", "id");
+```
 
 On the routes the same options are query parameters, and the body is `{ "rows": [...], "nextCursor": "..." | null }`:
 
@@ -480,7 +486,7 @@ A `read` rule of these shapes becomes part of the query, with every value bound 
 - `row.<field> <op> auth.<path>` or `row.<field> <op> <literal>` (a number may be negative: `row.balance > -100`), either way round, with `==`, `!=`, `<`, `<=`, `>`, `>=`
 - `&&` and `||` of those, including parts that only read `auth`, such as `auth.role == 'admin' || row.ownerId == auth.userId`
 
-Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
+Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). A rule compares the stored text of a `datetime`, as SQL and in memory alike, so write a literal in the stored form: `row.dueAt < '2026-01-01T00:00:00.000Z'`. `createStore` throws for a literal in another form (an offset, no milliseconds, a date alone) and says what to write. A claim cannot be checked that way: if a rule compares a `datetime` with `auth.raw.<claim>`, put the claim in the stored form yourself, or the comparison is wrong without a sign. The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
 
 ### Row rules on writes
 
@@ -504,6 +510,7 @@ fields: {
   title:  "string",                                   // required
   note:   { type: "string", required: false },        // may be left out, or null
   status: { type: "string", default: "draft" },       // may be left out on create
+  slug:   { type: "string", unique: true },           // no two rows alike
   cover:  { type: "file", required: false },          // a storage key, e.g. from /upload
   dueAt:  { type: "datetime", required: false },
 },
@@ -515,14 +522,16 @@ timestamps: true,
 | `string`, `file` | a string (`file` holds a storage key) |
 | `int` | a whole number that a JavaScript number holds exactly |
 | `bool` | `true` or `false`. Stored as `1` or `0` (an `INTEGER` column) and read back as `true` or `false` on every adapter |
-| `datetime` | an ISO 8601 string: `2024-05-01`, `2024-05-01T10:30:00Z`, `2024-05-01T10:30+02:00` |
+| `datetime` | an ISO 8601 date and time with a zone (`2024-05-01T10:30:00Z`, `2024-05-01T12:30+02:00`), or a `Date`. Stored and read back as UTC with milliseconds, `2024-05-01T10:30:00.000Z` |
 
 - `create` requires every field that has neither `required: false` nor a `default`, and applies defaults.
 - `update` checks the fields in the patch with the same type rules and does not require the others.
 - `null` is accepted only on `required: false` fields. Those columns must be nullable in the table, and their row type is `T | null` and may be absent.
 - Fields that are not in the config are dropped.
-- Values a hook sets are written as they are, without these checks. Hooks are your own code.
-- `timestamps: true` fills `createdAt` and `updatedAt` with ISO 8601 strings. Your table must have both columns (`TEXT`). Values sent by a caller are ignored.
+- Values a hook sets are written as they are, without these checks, except datetimes: a hook's datetime is put into the stored form, or the write is `invalid`.
+- `timestamps: true` fills `createdAt` and `updatedAt` in the same stored form. Your table must have both columns (`TEXT`). Values sent by a caller are ignored.
+
+Every `datetime` has one stored form, so text order is time order on every adapter. A date alone (`2024-05-01`) and a time without a zone (`2024-05-01T10:30`) are `invalid`: aerie does not guess a zone, and the problem says what to send. Dates that do not exist, leap seconds and years outside 0000 to 9999 are `invalid` too. Digits past milliseconds are dropped. The same applies to defaults and to values in `where`. There is no date-only type: keep a calendar date in a `string` field. A default that your database fills (such as `CURRENT_TIMESTAMP`) is stored as the database writes it, not in this form.
 
 A failed check names every bad field:
 
@@ -532,12 +541,24 @@ A failed check names every bad field:
   message: "missing field: title",                 // the first bad field
   fields: [
     { name: "title", problem: "missing" },
-    { name: "dueAt", problem: "expected datetime (ISO 8601), got string" },
+    { name: "dueAt", problem: "has no zone: add Z or an offset, such as 2024-05-01T10:30:00+02:00" },
   ],
 }
 ```
 
 A `null` that the config allows but a `NOT NULL` column refuses is `invalid` too: `{ name: "level", problem: "must not be null" }`.
+
+### Unique fields
+
+`fields: { email: { type: "string", unique: true } }` says no two rows hold the same value. A duplicate on `create` or `update` returns `conflict` and names the field, on every adapter. As in SQL, `null` is not a value: any number of rows may leave an optional unique field `null`. Text is compared exactly, on every adapter: `Ann@x.io` and `ann@x.io` are two values, and so are `a` and `a` with a space after it. An empty string is a value. To ignore case, lower the value before you write it, or declare the index as `("email" COLLATE NOCASE)`.
+
+The database enforces it, with a unique index on that column alone. `testStore` makes it. You make your production tables, so add it there:
+
+```sql
+CREATE UNIQUE INDEX "users_email_unique" ON "users" ("email");   -- or UNIQUE on the column
+```
+
+The first write of an entity with a unique field looks for the index (`pragma_index_list`). If it is missing, the write throws an error that holds this statement, and nothing is written. A compound or partial index does not count, and reads are not held back. It throws, and is not a `Result`, because it is a fault in the setup, like an unknown relation target: no caller can act on it. The check is one query. Once found, the index is not looked for again while the process or Worker isolate lives, so dropping it later goes unnoticed. What was found is kept for the database (on D1, the binding object), not the store, so a Worker that builds a store per request still asks once. An index on an expression such as `lower(email)` does not count either. There is no compound form: for a unique pair, make the index yourself and leave `unique` off; a duplicate is still a `conflict`.
 
 A write that breaks a unique constraint comes back as `conflict`, with the column names when SQLite reports them: `{ kind: "conflict", message: "already taken: email", fields: [{ name: "email", problem: "already taken" }] }`.
 
@@ -564,7 +585,7 @@ try {
 
 Any other database error is thrown by the store, and a route answers 500 without the driver's message.
 
-`fieldsFrom(table)` carries `notNull` and defaults over from Drizzle. A nullable column is `required: false`. A column with an SQL default is left to the database, so the row returned by `create` does not include it. `$defaultFn` runs only in Drizzle's own inserts, so such a column stays required when it is `notNull`.
+`fieldsFrom(table)` carries `notNull`, defaults and a column's `.unique()` over from Drizzle. A nullable column is `required: false`. A column with an SQL default is left to the database, so the row returned by `create` does not include it. `$defaultFn` runs only in Drizzle's own inserts, so such a column stays required when it is `notNull`.
 
 ## Use it without HTTP
 
@@ -586,7 +607,23 @@ await store.posts.update(post.id, { title: "edited" }, { auth });
 await store.posts.delete(post.id, { auth: "system" });
 ```
 
-An included relation (`include` in the store, `?include=` on the routes) never shows more than a direct read of that entity would. The target's `read` policy applies to the same caller: a related row they may not read is `null` for `belongsTo` and left out of a `hasMany` list. Each relation is loaded with one query, however many rows the page has. A relation that points at a table with no entity in the config comes back empty for everyone but `"system"`.
+An included relation (`include` in the store, `?include=` on the routes) never shows more than a direct read of that entity would. The target's `read` policy applies to the same caller: a related row they may not read is `null` for `belongsTo` and left out of a `hasMany` list. However many rows the page has, a relation is one query (a read rule that cannot run as SQL may take a few). A relation that points at a table with no entity in the config comes back empty for everyone but `"system"`.
+
+An included `hasMany` is the first page of `list` on the target, for each row: at most 200 related rows the caller may read, in the target's default order (newest first with timestamps, else by `id`). Beside the list, `<name>NextCursor` is `null` when that is all of them. Otherwise it is the cursor for the rest:
+
+```ts
+const res = await store.users.get(id, { auth, include: ["posts"] });
+// { ..., posts: [...], postsNextCursor: "..." | null }
+await store.posts.list({ auth, where: { authorId: id }, cursor: postsNextCursor });
+```
+
+A field or relation may not be called `<name>NextCursor` when `<name>` is a `hasMany` relation: `createStore` throws. Like the included rows, the cursor is not in the row type, so read it with a cast.
+
+Index the foreign key with the default order. With that index an include reads 201 rows for each parent and no more, however many there are: 200 parents of 5,000 rows each took about 0.2 s on SQLite in memory. With an index on the foreign key alone it reads every row of those parents (about 2 s), and with none it searches the whole table once for each parent (about 4 s). A read rule that has to run in memory reads the rows of all the parents in batches, newest first, until each parent has its 200 or they run out.
+
+```sql
+CREATE INDEX "posts_authorId_createdAt_id" ON "posts" ("authorId", "createdAt", "id");   -- without timestamps: ("authorId", "id")
+```
 
 Every call says who is asking. Pass an `Auth` (or `null` for anonymous) and the entity's policies apply, exactly as on the routes. Pass `"system"` to skip policy checks from trusted code that enforces its own rules. Validation, relation checks and hooks always run. Expected failures come back as values; the store doesn't throw for them.
 
@@ -699,7 +736,7 @@ const { users } = await seed(store, { users: [{ name: "Al", email: "al@example.c
 await store.posts.list({ auth: testAuth({ userId: users[0]!.id }) });
 ```
 
-`testStore` uses `bun:sqlite` on Bun and better-sqlite3 on Node, and returns `{ store, platform }` (pass `platform` to `buildApp` to test routes). Its tables have no foreign keys or unique constraints, so a `conflict` cannot happen on them. `seed` writes with `"system"` auth, returns the created rows and throws at the first bad one. Ids are generated.
+`testStore` uses `bun:sqlite` on Bun and better-sqlite3 on Node, and returns `{ store, platform }` (pass `platform` to `buildApp` to test routes). Its tables have a unique index for each `unique` field, and no foreign keys. `seed` writes with `"system"` auth, returns the created rows and throws at the first bad one. Ids are generated.
 
 It also mints tokens without any signing code:
 
@@ -748,7 +785,7 @@ For an app split into features, we keep each table beside its entity in one mani
 
 ## Status
 
-582 tests pass on Node and 460 on Bun. On a local D1 and R2, 381 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
+697 tests pass on Node and 575 on Bun. On a local D1 and R2, 490 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL

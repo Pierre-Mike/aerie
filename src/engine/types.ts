@@ -6,13 +6,21 @@
 /// <reference lib="es2022.error" />
 
 import type { AnyStore } from "./store.ts";
+// `dated` marks the datetime columns, where a `Date` may be sent too.
+import type { dated, Dated } from "./sent.ts";
 import type { Storage } from "../storage/storage.ts";
 
 export type FieldType = "string" | "int" | "bool" | "datetime" | "file";
 
 export type FieldDef =
   | FieldType
-  | { type: FieldType; required?: boolean; default?: unknown };
+  | {
+      type: FieldType;
+      required?: boolean;
+      default?: unknown;
+      /** No two rows hold the same value (nulls aside). The table needs a unique index. */
+      unique?: boolean;
+    };
 
 export type Policy =
   | "public"
@@ -176,22 +184,43 @@ type Timestamps<E> = E extends { timestamps?: infer T }
     : unknown
   : unknown;
 
+type DatetimeKeys<F> = {
+  [K in keyof F]: [ResolveType<F[K]>] extends ["datetime"] ? K : never;
+}[keyof F];
+
+/** The datetime columns of an entity, timestamps included. */
+type Dates<E extends EntityDef> =
+  | DatetimeKeys<E["fields"]>
+  | (unknown extends Timestamps<E> ? never : "createdAt" | "updatedAt");
+
+type DateKeys<K> = [K] extends [never] ? unknown : { readonly [dated]?: K };
+
 type Defaults<K> = [K] extends [never] ? unknown : { readonly [defaulted]?: K };
 
 type Flat<T> = { [K in keyof T]: T[K] };
 
 export type RowOf<E extends EntityDef> = Flat<
-  { id: string } & Columns<E["fields"]> & Timestamps<E> & Defaults<DefaultedKeys<E["fields"]>>
+  { id: string } & Columns<E["fields"]> &
+    Timestamps<E> &
+    Defaults<DefaultedKeys<E["fields"]>> &
+    DateKeys<Dates<E>>
 >;
 
 type Marked<R, S extends symbol> = S extends keyof R ? Extract<R[S], keyof R> : never;
 
+type SentAll<R, I> = [Dated<R>] extends [never]
+  ? I
+  : { [K in keyof I]: K extends Dated<R> ? I[K] | Date : I[K] };
+
 /** What `create` takes for a row type: no `id` or timestamps, defaulted columns optional. */
-export type InputOf<R> = Omit<
+export type InputOf<R> = SentAll<
   R,
-  "id" | typeof defaulted | typeof managed | Marked<R, typeof defaulted> | Marked<R, typeof managed>
-> &
-  Partial<Pick<R, Marked<R, typeof defaulted>>>;
+  Omit<
+    R,
+    "id" | typeof defaulted | typeof managed | typeof dated | Marked<R, typeof defaulted> | Marked<R, typeof managed>
+  > &
+    Partial<Pick<R, Marked<R, typeof defaulted>>>
+>;
 
 // Map an entire config to its DB type — used by Kysely.
 export type DbOf<C extends Cfg> = {

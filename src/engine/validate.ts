@@ -2,6 +2,7 @@
 // bad field, not just the first.
 
 import type { EntityDef, FieldDef, FieldType } from "./types.ts";
+import { datetimeProblem, toUtc } from "./datetime.ts";
 
 export type FieldProblem = { name: string; problem: string };
 
@@ -43,7 +44,7 @@ export function validate(
     }
     const problem = valueProblem(type, required, given);
     if (problem === null) {
-      value[name] = given;
+      value[name] = canonical(type, given);
       continue;
     }
     fields.push({ name, problem });
@@ -56,24 +57,47 @@ export function validate(
 /** Why `value` cannot be stored in such a field, or `null` when it can. */
 export function valueProblem(type: FieldType, required: boolean, value: unknown): string | null {
   // `null` clears an optional field.
-  if ((value === null && !required) || checkType(type, value)) return null;
-  return `expected ${describe(type)}, got ${value === null ? "null" : typeof value}`;
+  if (value === null && !required) return null;
+  if (type === "datetime") return datetimeProblem(value);
+  if (checkType(type, value)) return null;
+  return `expected ${type}, got ${value === null ? "null" : typeof value}`;
 }
 
-export function spec(def: FieldDef): { type: FieldType; required: boolean; fallback: unknown } {
-  if (typeof def === "string") return { type: def, required: true, fallback: undefined };
-  return { type: def.type, required: def.required ?? true, fallback: def.default };
+/** A value that passed `valueProblem`, as it is kept: a datetime in its one stored form. */
+export const canonical = (type: FieldType, value: unknown): unknown =>
+  type === "datetime" && value !== null ? toUtc(value) : value;
+
+/**
+ * Put the datetimes of a row into their stored form. For what hooks hand back,
+ * which `validate` never saw.
+ */
+export function canonicalDates(
+  columns: ReadonlyMap<string, { type: FieldType; required: boolean }>,
+  row: Record<string, unknown>,
+): Validated {
+  const value = { ...row };
+  const fields: FieldProblem[] = [];
+  for (const [name, { type, required }] of columns) {
+    if (type !== "datetime" || value[name] === undefined) continue;
+    const problem = valueProblem(type, required, value[name]);
+    if (problem === null) value[name] = canonical(type, value[name]);
+    else fields.push({ name, problem });
+  }
+  const first = fields[0];
+  if (first) return { ok: false, message: `field ${first.name} ${first.problem}`, fields };
+  return { ok: true, value };
 }
 
-const describe = (type: FieldType) => (type === "datetime" ? "datetime (ISO 8601)" : type);
+export function spec(def: FieldDef): { type: FieldType; required: boolean; fallback: unknown; unique: boolean } {
+  if (typeof def === "string") return { type: def, required: true, fallback: undefined, unique: false };
+  return { type: def.type, required: def.required ?? true, fallback: def.default, unique: def.unique ?? false };
+}
 
 function checkType(type: FieldType, value: unknown): boolean {
   switch (type) {
     case "string":
     case "file": // a storage key
       return typeof value === "string";
-    case "datetime":
-      return typeof value === "string" && isIsoDateTime(value);
     case "int":
       // Past this range a number loses precision, and SQLite stores it as a float.
       return typeof value === "number" && Number.isSafeInteger(value);
@@ -82,18 +106,4 @@ function checkType(type: FieldType, value: unknown): boolean {
     default:
       return false;
   }
-}
-
-// A date, optionally followed by a time and a zone: 2024-05-01, 2024-05-01T10:30:00.000Z
-const ISO_8601 =
-  /^(\d{4})-(\d{2})-(\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/;
-
-function isIsoDateTime(value: string): boolean {
-  const match = ISO_8601.exec(value);
-  if (!match) return false;
-  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  // Reject days the month does not have; Date would roll them over.
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }

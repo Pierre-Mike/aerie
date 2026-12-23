@@ -12,6 +12,7 @@ import { sql, type Expression, type ExpressionBuilder, type SqlBool } from "kyse
 import type jsep from "jsep";
 import { evalNode, parse, type EvalScope } from "./expr.ts";
 import { stored, type ColumnSpec, type Columns } from "./columns.ts";
+import { toUtc } from "./datetime.ts";
 
 export type SqlFilter = (eb: ExpressionBuilder<any, any>) => Expression<SqlBool>;
 
@@ -136,4 +137,36 @@ function readsRow(node: unknown): boolean {
     return readsRow(object) || (Boolean(computed) && readsRow(property));
   }
   return Object.values(node).some(readsRow);
+}
+
+/**
+ * A rule compares the stored text of a datetime, in SQL and in memory alike, so
+ * a literal in any other form (an offset, no milliseconds, a date alone) would
+ * compare wrongly without a sign. The first such literal of `rule`, with what to
+ * write in its place, or `null`. A rule that does not parse is refused elsewhere.
+ */
+export function datetimeLiteralProblem(rule: string, columns: Columns): string | null {
+  let found: string | null = null;
+  const visit = (node: unknown): void => {
+    if (found || typeof node !== "object" || node === null) return;
+    if (Array.isArray(node)) return node.forEach(visit);
+    const { left, right } = node as { left?: jsep.Expression; right?: jsep.Expression };
+    if (left && right) {
+      for (const [side, other] of [[left, right], [right, left]] as const) {
+        const field = rowField(side);
+        const value = other.type === "Literal" ? (other as jsep.Literal).value : undefined;
+        if (field === null || columns.get(field)?.type !== "datetime" || typeof value !== "string") continue;
+        if (toUtc(value) === value) continue;
+        found = `compares the datetime '${field}' with '${value}', and a rule compares stored text: write `;
+        found += toUtc(value) ? `'${toUtc(value)}'` : "it as UTC with milliseconds, such as '2024-05-01T10:30:00.000Z'";
+      }
+    }
+    Object.values(node).forEach(visit);
+  };
+  try {
+    visit(parse(rule));
+  } catch {
+    return null;
+  }
+  return found;
 }

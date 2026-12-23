@@ -19,13 +19,14 @@
 import type { Auth, Cfg, EntityDef, HookCtx, InputOf, Policy } from "./types.ts";
 import type { Platform } from "./platform.ts";
 import { evaluate, rowAllowed, type Decision } from "./policy.ts";
-import { validate, type FieldProblem } from "./validate.ts";
+import { canonicalDates, validate, type FieldProblem } from "./validate.ts";
 import { failedTable, notNullFailure, uniqueConflict } from "./conflict.ts";
-import { columnsOf } from "./columns.ts";
+import { columnsOf, defaultSort } from "./columns.ts";
+import { assertUniqueIndexes, databaseOf, uniqueFields } from "./unique.ts";
 import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
-import { compileRule, type SqlFilter } from "./rule-sql.ts";
-import { expandIncludes } from "./include.ts";
+import { compileRule, datetimeLiteralProblem, type SqlFilter } from "./rule-sql.ts";
+import { cursorKey, expandIncludes } from "./include.ts";
 import { TransactionError, transactionsOf, type Scope, type Transactions } from "./transaction.ts";
 import { GuardError } from "./unit.ts";
 import { kyselySession, type DynDb, type Row, type Session } from "./session.ts";
@@ -149,6 +150,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // The store treats every table as a Record<string, unknown>; field
   // validation handles shape. Callers keep strict types through `Store<DB>`.
   const db = platform.db as unknown as DynDb;
+  const database = databaseOf.get(db) ?? db;
   const codecs = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, boolCodec(e)]));
   // What depends on the config alone is worked out here, once, not per transaction.
   const shapes = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, shapeOf(e)]));
@@ -167,7 +169,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
       if (name === "only" || name === "transaction") {
         throw new Error(`'${name}' is a store method and cannot name an entity`);
       }
-      const built = entityStore(name, entity, shapes.get(name)!, cfg.entities, session, store, codecs, platform.storage, (write) =>
+      const built = entityStore(name, entity, shapes, cfg.entities, session, store, codecs, database, platform.storage, (write) =>
         atomic(name, writes, write),
       );
       writes[name] = built.writes;
@@ -218,6 +220,16 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // Checked here as well as in `defineConfig`, so the single-object config
   // fails at startup too, not later inside a hook.
   for (const [name, entity] of Object.entries(cfg.entities)) {
+    for (const [action, policy] of Object.entries(entity.policies)) {
+      if (typeof policy !== "object" || !("rule" in policy)) continue;
+      const problem = datetimeLiteralProblem(policy.rule, shapes.get(name)!.columns);
+      if (problem) throw new Error(`entity '${name}': the ${action} rule ${problem}`);
+    }
+    for (const [relation, { kind }] of Object.entries(entity.relations ?? {})) {
+      const taken = cursorKey(relation);
+      if (kind !== "hasMany" || !(shapes.get(name)!.columns.has(taken) || entity.relations![taken])) continue;
+      throw new Error(`entity '${name}': '${taken}' is where include puts the cursor of '${relation}', so rename it`);
+    }
     for (const used of entity.uses ?? []) {
       if (Object.hasOwn(store, used.name)) continue;
       throw new Error(`entity '${name}' uses '${used.name}', which is not an entity in this config`);
@@ -332,14 +344,16 @@ function shapeOf(entity: EntityDef) {
 function entityStore(
   name: string,
   entity: EntityDef,
-  { columns, blank }: ReturnType<typeof shapeOf>,
+  shapes: Map<string, ReturnType<typeof shapeOf>>,
   entities: Cfg["entities"],
   session: Session,
   store: AnyStore,
   codecs: Map<string, Codec>,
+  database: object,
   storage: Platform["storage"],
   atomic: <T>(write: (writes: Writes, opened: boolean) => Promise<Result<T>>) => Promise<Result<T>>,
 ): { api: EntityStore<Row>; writes: Writes } {
+  const { columns, blank } = shapes.get(name)!;
   const relations = entity.relations ?? {};
   const hooks = entity.hooks ?? {};
   const { encode } = codecs.get(name)!;
@@ -397,17 +411,28 @@ function entityStore(
   const include = (rows: Row[], names: string[], auth: StoreAuth) => {
     session.assertQueryable(names.filter((n) => Object.hasOwn(relations, n)).map((n) => relations[n]!.target));
     return expandIncludes(
-      { db: session.db, relations, decode, decideRead: (target) => decideRead(target, auth) },
+      {
+        db: session.db,
+        relations,
+        decode,
+        decideRead: (target) => decideRead(target, auth),
+        planOf: (target) => {
+          const def = entities[target];
+          // A table with no entity has no columns or rule to go by.
+          if (!def) return { sort: { field: "id", desc: false }, rule: null };
+          return { sort: defaultSort(def), rule: sqlRule(target, auth) };
+        },
+      },
       rows,
       names,
     );
   };
 
   /** The read rule as SQL, when there is a rule and it can be compiled. */
-  function sqlRule(auth: StoreAuth): SqlFilter | null {
-    const policy = entity.policies.read;
+  function sqlRule(table: string, auth: StoreAuth): SqlFilter | null {
+    const policy = entities[table]!.policies.read;
     if (auth === "system" || typeof policy !== "object" || !("rule" in policy)) return null;
-    return compileRule(policy.rule, { auth: auth ?? {} }, columns);
+    return compileRule(policy.rule, { auth: auth ?? {} }, shapes.get(table)!.columns);
   }
 
   /** Shared by get/update/delete: policy, fetch, then the row rule. */
@@ -433,13 +458,24 @@ function entityStore(
     return decision.predicate(stored);
   }
 
+  const unique = uniqueFields(entity);
+  /** Before any write or hook of an entity with unique fields. */
+  const indexesThere = async () => {
+    if (unique.length > 0) await assertUniqueIndexes(session.db, database, name, unique);
+  };
+
   // `last` below: the transaction is this write's own and no after hook follows,
   // so its commit comes next.
   const writes: Writes = {
     async create(values, auth, opened) {
+      await indexesThere();
       let row: Row = { id: crypto.randomUUID(), ...values };
       if (entity.timestamps) row["createdAt"] = row["updatedAt"] = new Date().toISOString();
-      if (hooks.beforeCreate) row = await hooks.beforeCreate(row, hookCtx(auth));
+      if (hooks.beforeCreate) {
+        const dated = canonicalDates(columns, await hooks.beforeCreate(row, hookCtx(auth)));
+        if (!dated.ok) return err("invalid", dated.message, dated.fields);
+        row = dated.value;
+      }
       // A create rule is about the row that will be written, hook changes included.
       if (!writeAllowed(entity.policies.create, auth, row)) return FORBIDDEN;
       const fkErr = await validateBelongsTo(row);
@@ -453,6 +489,7 @@ function entityStore(
     },
 
     async update(id, patch, auth, loaded, opened) {
+      await indexesThere();
       let existing = loaded;
       if (!existing) {
         const found = await loadAllowed(entity.policies.update, id, auth);
@@ -460,7 +497,11 @@ function entityStore(
         existing = found.value;
       }
       let filtered = patch;
-      if (hooks.beforeUpdate) filtered = await hooks.beforeUpdate(filtered, existing, hookCtx(auth));
+      if (hooks.beforeUpdate) {
+        const dated = canonicalDates(columns, await hooks.beforeUpdate(filtered, existing, hookCtx(auth)));
+        if (!dated.ok) return err("invalid", dated.message, dated.fields);
+        filtered = dated.value;
+      }
       // Nothing left to write: hand back the row as it is.
       if (Object.keys(filtered).length === 0) return ok(existing);
       // The update rule held for the row as it was; it must hold for the row as
@@ -504,11 +545,11 @@ function entityStore(
     async list({ auth, include: names = [], ...query }) {
       const decision = decide(entity.policies.read, auth);
       if (decision.effect === "deny") return err("denied", decision.reason);
-      const parsed = parseList(columns, query);
+      const parsed = parseList(columns, query, defaultSort(entity));
       if (!parsed.ok) return err("invalid", parsed.message, parsed.fields);
 
       session.assertQueryable([name]);
-      const rule = sqlRule(auth);
+      const rule = sqlRule(name, auth);
       const source = {
         db: session.db,
         table: name,

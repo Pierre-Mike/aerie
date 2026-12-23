@@ -52,7 +52,7 @@ describe("testStore", () => {
   it("reads back what it wrote, bools as true and false", async () => {
     const { store } = await testStore(cfg);
     const { owners: [ann] } = await seed(store, { owners: [{ name: "ann" }] });
-    const input = { title: "a", count: 2, ownerId: ann!.id, due: "2026-01-02", cover: "k" };
+    const input = { title: "a", count: 2, ownerId: ann!.id, due: "2026-01-02T00:00:00.000Z", cover: "k" };
     const { items: [row] } = await seed(store, { items: [input] });
     const res = await store.items.get(row!.id, system);
     expect(res).toEqual({ ok: true, value: { ...row, order: null } });

@@ -2,7 +2,8 @@
 // conditions the query builder can use.
 
 import { stored, type ColumnSpec, type Columns } from "./columns.ts";
-import { valueProblem, type FieldProblem } from "./validate.ts";
+import { canonical, valueProblem, type FieldProblem } from "./validate.ts";
+import type { Sent } from "./sent.ts";
 
 export const DEFAULT_LIMIT = 50;
 export const MAX_LIMIT = 200;
@@ -22,14 +23,14 @@ export type Filter<V> =
 type Column<R> = keyof R & string;
 
 /** Conditions on several fields are all required (AND). */
-export type Where<R> = { [K in Column<R>]?: Filter<R[K]> };
+export type Where<R> = { [K in Column<R>]?: Filter<Sent<R, K>> };
 
 /** A field name, ascending, or `-name`, descending. `id` breaks ties. */
 export type OrderBy<R> = Column<R> | `-${Column<R>}`;
 
 export type ListQuery<R> = {
   where?: Where<R> | undefined;
-  /** Default `"id"`. */
+  /** Default `"-createdAt"` on an entity with timestamps, `"id"` on one without. */
   orderBy?: OrderBy<R> | undefined;
   /** Default 50, at most 200. */
   limit?: number | undefined;
@@ -41,7 +42,7 @@ export type ListQuery<R> = {
 export type Page<R> = { rows: R[]; nextCursor: string | null };
 
 export type Op = "eq" | "in" | "null" | keyof Range;
-/** Values are in stored form (bools are 1 or 0). */
+/** Values are in stored form (bools are 1 or 0, datetimes UTC). */
 export type Condition = { field: string; op: Op; value: unknown };
 export type Sort = { field: string; desc: boolean };
 /** The sort value and id of the last row already handed out. */
@@ -63,7 +64,11 @@ type Report = (name: string, problem: string, message?: string) => void;
 const OPS: readonly string[] = ["in", "null", "gt", "gte", "lt", "lte"];
 
 /** Check the options of a `list` call, collecting every bad one. */
-export function parseList(columns: Columns, query: ListQuery<Record<string, unknown>>): Parsed {
+export function parseList(
+  columns: Columns,
+  query: ListQuery<Record<string, unknown>>,
+  unordered: Sort,
+): Parsed {
   const fields: FieldProblem[] = [];
   let message = "";
   const report: Report = (name, problem, text = `field ${name} ${problem}`) => {
@@ -72,7 +77,7 @@ export function parseList(columns: Columns, query: ListQuery<Record<string, unkn
   };
 
   const conditions = parseWhere(columns, query.where, report);
-  const sort = parseSort(columns, query.orderBy, report);
+  const sort = query.orderBy === undefined ? unordered : parseSort(columns, query.orderBy, report);
   const limit = parseLimit(query.limit, report);
   const after = sort ? parseCursor(query.cursor, sort, report) : null;
 
@@ -130,12 +135,12 @@ function addCondition(
     const problem = valueProblem(column.type, required, item);
     if (problem) return report(field, problem);
   }
-  const bound = op === "in" ? (value as unknown[]).map(stored) : stored(value);
+  const bind = (item: unknown) => stored(canonical(column.type, item));
+  const bound = op === "in" ? (value as unknown[]).map(bind) : bind(value);
   into.push({ field, op, value: bound });
 }
 
 function parseSort(columns: Columns, orderBy: unknown, report: Report): Sort | null {
-  if (orderBy === undefined) return { field: "id", desc: false };
   if (typeof orderBy !== "string") {
     report("orderBy", "expected a field name", "orderBy must be a field name");
     return null;
@@ -182,4 +187,5 @@ function parseCursor(cursor: unknown, sort: Sort, report: Report): Position | nu
 }
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+  // A `Date` is a value: read as an object of operators it would filter nothing.
+  typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);

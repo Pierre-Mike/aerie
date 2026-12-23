@@ -1,4 +1,4 @@
-// The store suites (store, validation, list, list-fuzz, transaction, testing, rule-writes, unit, unit-isolation) and the storage ones on bun:sqlite. Run with `bun test` (bunfig.toml points it
+// The store suites (store, validation, list, list-fuzz, transaction, testing, rule-writes, unit, unit-isolation and the rest) and the storage ones on bun:sqlite. Run with `bun test` (bunfig.toml points it
 // here). vitest does not see this file: it only includes *.test.ts.
 //
 // Those files run unchanged: bun maps its "vitest" import to
@@ -26,6 +26,11 @@ await import("../testing.test.ts");
 await import("../rule-writes.test.ts");
 await import("../unit.test.ts");
 await import("../unit-isolation.test.ts");
+await import("../list-default-order.test.ts");
+await import("../datetime.test.ts");
+await import("../include-cap.test.ts");
+await import("../unique.test.ts");
+await import("../four-defaults-review.test.ts");
 await import("../storage.test.ts");
 await import("../storage-adapters.test.ts");
 await import("../sigv4.test.ts");
