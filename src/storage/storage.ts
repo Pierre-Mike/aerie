@@ -115,6 +115,7 @@ export type Storage = {
    * Join the listed parts, by part number, into the file. Every part but the
    * last must be the same size, at least 5 MiB, and the last no larger.
    * `not-found`: the upload was finished, cancelled, or never started for this key.
+   * `too-large`: the parts together are over `maxBytes`.
    */
   finishUpload(key: string, uploadId: string, parts: UploadPart[]): Promise<StorageResult<FileSummary>>;
   /** Drop the upload and its parts. Cancelling one that is not there is not an error. */
@@ -157,10 +158,17 @@ export type Backend = {
   /** Nothing to do when there is no such upload for `key`. */
   cancelUpload(key: string, uploadId: string): Promise<void>;
   /**
-   * Keep one part and give its tag, or null when there is no such upload for
-   * `key`. Only for adapters whose signed URLs `storageHandler` serves.
+   * Keep one part and give its tag, or say why not: there is no such upload for
+   * `key`, or its parts together would pass `maxBytes`. Only for adapters whose
+   * signed URLs `storageHandler` serves.
    */
-  putPart?(key: string, uploadId: string, part: number, body: ReadableStream<Uint8Array>): Promise<string | null>;
+  putPart?(
+    key: string,
+    uploadId: string,
+    part: number,
+    body: ReadableStream<Uint8Array>,
+    maxBytes: number | undefined,
+  ): Promise<string | Refused>;
 };
 export type StoredMeta = { contentType?: string; metadata: Record<string, string> };
 /** Why an upload cannot be finished. `why` completes "parts: ". */
@@ -458,10 +466,17 @@ export function createStorage(backend: Backend, signer: Signer | null, opts: Sto
     }
   }
 
+  const refusal = (done: Refused): Failure =>
+    done.refused === "invalid"
+      ? err("invalid", `parts: ${done.why}`)
+      : done.refused === "not-found"
+        ? noUpload()
+        : tooLarge(maxBytes!);
+
   const putPart: Internals["putPart"] = (key, uploadId, part, body) =>
     onKey("", key, async (full) => {
-      const tag = (await backend.putPart?.(full, uploadId, part, body)) ?? null;
-      return tag === null ? noUpload() : ok(tag);
+      const tag = (await backend.putPart?.(full, uploadId, part, body, maxBytes)) ?? { refused: "not-found" };
+      return typeof tag === "string" ? ok(tag) : refusal(tag);
     });
 
   /** `base` is "" or a prefix ending in "/". */
@@ -604,9 +619,7 @@ export function createStorage(backend: Backend, signer: Signer | null, opts: Sto
           const list = listed(parts);
           if (typeof list === "string") return err("invalid", `parts: ${list}`);
           const done = await backend.finishUpload(at, uploadId, list, maxBytes);
-          if (!("refused" in done)) return ok({ ...done, key });
-          if (done.refused === "invalid") return err("invalid", `parts: ${done.why}`);
-          return done.refused === "not-found" ? noUpload() : tooLarge(maxBytes!);
+          return "refused" in done ? refusal(done) : ok({ ...done, key });
         }),
 
       cancelUpload: (key, uploadId) =>

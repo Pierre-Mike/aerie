@@ -272,7 +272,7 @@ const done = await files.finishUpload(id, uploadId, [{ part: 1, tag }, { part: 2
 // done.value: { key, size, contentType? }
 ```
 
-The upload id only works with the key, and so the scope, it was started for. `signPart` does not look the upload up: for one that is not there, the `PUT` answers 404. `finishUpload` takes the parts in any order, joins them by part number and drops parts you leave out. It answers `invalid` when a listed part was never sent, has another tag or breaks the size rule, and `not-found` when the upload was finished, cancelled, or never started for that key. After `invalid` the upload is still there, so the client can send the part again and finish.
+The upload id only works with the key, and so the scope, it was started for. Memory and disk keep the key with the upload and compare it on every call. On R2 the id is R2's own and R2 pairs it with the key: aerie adds no check of its own there. `signPart` does not look the upload up: for one that is not there, the `PUT` answers 404. `finishUpload` takes the parts in any order, joins them by part number and drops parts you leave out. It answers `invalid` when a listed part was never sent, has another tag or breaks the size rule, and `not-found` when the upload was finished, cancelled, or never started for that key. After `invalid` the upload is still there, so the client can send the part again and finish.
 
 In the browser:
 
@@ -295,7 +295,7 @@ async function uploadInParts(file: File) {
           const { url, method, headers } = await api.signPart(uploadId, part, slice.size);
           const res = await fetch(url, { method, headers, body: slice });
           if (!res.ok) throw new Error(`part ${part}: ${res.status}`);
-          parts.push({ part, tag: res.headers.get("ETag")! });
+          parts.push({ part, tag: res.headers.get("ETag")! }); // with its quotes: finishUpload takes them off
           break;
         } catch (error) {
           if (attempt === 3) throw error; // only this part is sent again
@@ -317,7 +317,7 @@ async function uploadInParts(file: File) {
 Three rules, the same on every adapter:
 
 1. **Part size.** Parts are numbered from 1 to 10,000. Every part but the last is the same size, at least 5 MiB, and the last is no larger. These are R2's rules, and memory and disk hold to them too, so a test on memory fails where R2 would. A file under 5 MiB is one part, or a plain `signUpload`, and an empty file has no parts, so it takes `signUpload` or `put`.
-2. **The tag is the `ETag` response header.** Pass it to `finishUpload` as it comes, quotes included. On R2 the browser can only read it when the bucket's CORS policy exposes it:
+2. **The tag is the `ETag` response header.** The header comes wrapped in double quotes. Pass it to `finishUpload` as it comes: aerie takes the quotes off, because R2's binding wants the tag bare, and a tag you already stripped works too. On R2 the browser can only read it when the bucket's CORS policy exposes it:
 
    ```json
    [
@@ -332,11 +332,24 @@ Three rules, the same on every adapter:
    ```
 
    With memory and disk, the same goes for your own CORS setup when the handler is on another origin than the page: expose `ETag`.
-3. **Unfinished uploads go after 7 days.** `cancelUpload` removes the parts at once. An upload nobody finished or cancelled is dropped 7 days after it started: by R2's default lifecycle rule on a bucket, and on memory and disk when the next upload starts, since aerie runs no timers.
+3. **Unfinished uploads go after 7 days.** `cancelUpload` removes the parts at once. An upload nobody finished or cancelled stops working 7 days after it started. R2 removes it by the bucket's default lifecycle rule. Memory and disk remove it when another upload starts, since aerie runs no timers, and disk looks through its folder for this once an hour at most.
 
-With `maxBytes` on the storage, `signPart` refuses a part number that a file within the limit could not have, so sign `size` too when you know it, and sign only the parts the file needs. Sending a part again replaces it, and a tag from before the resend no longer counts.
+**Set `maxBytes`, and decide who may start an upload.** Parts nobody joins take space until the upload goes. With `maxBytes` on the storage:
 
-**Not yet verified on real R2.** Tests run the whole flow on memory and disk through `storageHandler`, and on R2 in miniflare with the parts sent through the binding, because miniflare does not serve R2's S3 API. The presigned part URL is checked by its structure only. Cloudflare's documentation says an upload created through the binding can be used through the S3 API, which is what this relies on. Two things are still to be tried on a real bucket: that the `ETag` of a part sent to a presigned URL is the tag the binding accepts at the finish, and that R2 reports a wrong part and a missing upload with the error codes miniflare uses.
+- `signPart` refuses a part number that a file within the limit could not have, so number parts from 1 without gaps.
+- On memory and disk one part is never larger than `maxBytes`, and the parts of one upload together never are: the `PUT` that would pass it answers 413 and stores nothing. So an unfinished upload holds `maxBytes` at most.
+- R2 serves the part URLs itself and knows nothing of `maxBytes`. It holds a part to a size only when you sign `size`, so sign it whenever the client knows it. A part there can be up to 5 GiB.
+
+Without `maxBytes` a part can be 5 GiB and an upload 10,000 parts, on every adapter. Nothing limits how many uploads are started: that is for your routes to decide, as with any write.
+
+Sending a part again replaces it, and a tag from before the resend no longer counts.
+
+**Not yet verified on real R2.** Tests run the whole flow on memory and disk through `storageHandler`, and on R2 in miniflare with the parts sent through the binding, because miniflare does not serve R2's S3 API. The presigned part URL is checked by its structure only. Cloudflare's documentation says an upload created through the binding can be used through the S3 API, which is what this relies on. Still to be tried on a real bucket:
+
+- that the `ETag` of a part sent to a presigned URL, without its quotes, is the tag the binding accepts at the finish. In miniflare the binding's tags are random strings and it refuses a quoted one;
+- that R2 reports a wrong part and a missing upload with the error codes miniflare uses (10024, 10025, 10011, 10048). Any other error fails the call as `backend`, never as a success;
+- what R2 answers for an upload id made for another key. miniflare refuses it, as an internal error on finish and cancel;
+- that S3's `ListParts` on R2 answers a presigned `GET` with the part sizes, which is how a finish over `maxBytes` is caught before the join. It is tested against a stand-in written from S3's documentation. If it does not answer, the finish falls back to checking the size after the join, as in the table below.
 
 ### Key rules
 
@@ -353,8 +366,8 @@ Nothing is decoded and nothing is normalised: `%2e%2e` is six ordinary character
 | | Memory | Disk | R2 |
 |---|---|---|---|
 | `maxBytes` on a signed upload | enforced | enforced | not enforced: check `head` after the upload and delete what is too big |
-| `maxBytes` on an upload in parts | each part is capped as it arrives, and the total is checked before the file is written | the same | a part is capped only when signed with `size`. The total is checked after R2 has joined the parts: a file over the limit is deleted, and what the key held before is gone |
-| An upload nobody finished | dropped when the next upload starts, 7 days or more after its own start | the same | aborted by the bucket's default lifecycle rule after 7 days, which you can change on the bucket |
+| `maxBytes` on an upload in parts | each part is capped as it arrives, and the part that would take the upload past the limit gets 413. The file that was there stays | the same | a part is capped only when signed with `size`. With the signing values, `finishUpload` adds up the part sizes first: over the limit it answers `too-large`, drops the upload and leaves the file that was there. **Without the signing values, or if R2 does not list the parts, the size is only known after the join: the file over the limit is deleted, and what the key held before is lost** |
+| An upload nobody finished | no longer works 7 days after its start, and is removed when another upload starts (on disk, once an hour at most) | the same | aborted by the bucket's default lifecycle rule after 7 days, which you can change on the bucket |
 | `finishUpload` with a wrong part | `invalid`, and the message names the part | the same | `invalid`, and the message names the rule |
 | `put` with a stream | held in memory | written as it arrives | held in memory up to `maxBytes`, because R2 needs the length first |
 | File replaced or deleted while being read | the read finishes with the old content | the read fails | as R2 behaves |
@@ -368,7 +381,7 @@ A signed upload takes a content type and an exact `size` when you pass them. Wit
 
 `storageHandler` serves a file with the content type it was uploaded with, plus `content-security-policy: sandbox` and `x-content-type-options: nosniff`, so an uploaded HTML file cannot run as a page of your app. R2 serves its signed URLs from its own host.
 
-The disk adapter makes its files readable by their owner only. It expects one server process per folder: a second process, or a crash in the middle of a write, can leave a `.data` or `.tmp` file that is never listed or served and can be deleted by hand. The parts of an upload are `.part` files in the same folder, never listed or served.
+The disk adapter makes its files readable by their owner only. It expects one server process per folder: a second process, or a crash in the middle of a write, can leave a `.data` or `.tmp` file that is never listed or served. Such a file is removed once it is 7 days old, when an upload starts, and can be deleted by hand before. The parts of an upload are `.part` files in the same folder, never listed or served.
 
 The database and storage are independent on purpose. A `file` field is a string key, deleting a row never deletes a file, and your app decides when a file goes. Hooks have the storage, so one line does it:
 
@@ -735,7 +748,7 @@ For an app split into features, we keep each table beside its entity in one mani
 
 ## Status
 
-566 tests pass on Node and 444 on Bun. On a local D1 and R2, 374 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
+582 tests pass on Node and 460 on Bun. On a local D1 and R2, 381 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL

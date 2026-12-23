@@ -9,8 +9,9 @@
 // this makes), since they hold what users uploaded.
 //
 // An upload in parts is `<id>.upload.json` plus one `<id>.<part>.<tag>.part` per
-// part, in the same folder and never listed. `finishUpload` writes them into one
-// file the way `put` does, so the file appears whole or not at all.
+// part, in the same folder and never listed. A part arrives as `.part.tmp` and
+// is renamed when it is whole. `finishUpload` writes the parts into one file the
+// way `put` does, so the file appears whole or not at all.
 //
 // `list` reads every record, so this adapter is for development and small
 // installs.
@@ -45,7 +46,10 @@ type UploadRecord = StoredMeta & { key: string; started: number };
 // An upload id is only ever one this adapter made, so it is safe in a file name.
 const UPLOAD_ID = /^[0-9a-f]{32}$/;
 const UPLOAD_RECORD = /^([0-9a-f]{32})\.upload\.json$/;
-const PART_FILE = /^([0-9a-f]{32})\.(\d{1,5})\.([0-9a-f]{32})\.part$/;
+const PART_FILE = /^([0-9a-f]{32})\.(\d{1,5})\.([0-9a-f]{32})\.part(\.tmp)?$/;
+const DATA_FILE = /^([0-9a-f]{64})\.[0-9a-f-]{36}\.data$/;
+/** The folder is cleaned when an upload starts, but no more often than this. */
+const SWEEP_EVERY_MS = 60 * 60 * 1000;
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0; // not there on Windows
 const CHUNK = 256 * 1024;
@@ -168,13 +172,13 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
     }
   }
 
-  /** The part files of every upload in the folder, or of one. */
-  async function partFiles(id?: string) {
-    const found: { file: string; id: string; part: number; tag: string }[] = [];
+  /** The parts one upload holds. With `arriving`, also those still being written. */
+  async function partFiles(id: string, arriving = false) {
+    const found: { file: string; part: number; tag: string }[] = [];
     for (const file of await readdir(rootDir)) {
       const match = PART_FILE.exec(file);
-      if (match && (id === undefined || match[1] === id)) {
-        found.push({ file, id: match[1]!, part: Number(match[2]), tag: match[3]! });
+      if (match && match[1] === id && (arriving || !match[4])) {
+        found.push({ file, part: Number(match[2]), tag: match[3]! });
       }
     }
     return found;
@@ -182,15 +186,33 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
 
   async function removeUpload(id: string): Promise<void> {
     await remove(join(rootDir, `${id}.upload.json`)); // first, so no part is taken from here on
-    for (const { file } of await partFiles(id)) await remove(join(rootDir, file));
+    for (const { file } of await partFiles(id, true)) await remove(join(rootDir, file));
   }
 
-  /** Remove uploads nobody finished in 7 days, and parts whose upload is gone. */
+  const exists = (file: string) =>
+    lstat(join(rootDir, file)).then(
+      () => true,
+      (error) => {
+        if (missing(error)) return false;
+        throw error;
+      },
+    );
+
+  let swept = -Infinity;
+  /**
+   * Remove uploads nobody finished in 7 days, parts whose upload is gone, and
+   * what a write that died left 7 days ago or more. Works from one listing of
+   * the folder, so nothing that arrives meanwhile is touched.
+   */
   async function sweep(): Promise<void> {
-    const live = new Set<string>();
-    for (const file of await readdir(rootDir)) {
+    if (now() - swept < SWEEP_EVERY_MS) return;
+    swept = now();
+    const files = await readdir(rootDir);
+    const listed = new Set<string>();
+    for (const file of files) {
       const id = UPLOAD_RECORD.exec(file)?.[1];
       if (id === undefined) continue;
+      listed.add(id);
       const record = await inTurn(id, async () => {
         const handle = await openRead(file);
         try {
@@ -200,9 +222,31 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
         }
       }).catch(() => null); // gone meanwhile, or not ours to judge
       if (record && old(record)) await inTurn(id, () => removeUpload(id));
-      else live.add(id);
     }
-    for (const { file, id } of await partFiles()) if (!live.has(id)) await remove(join(rootDir, file));
+    const gone = new Map<string, boolean>();
+    for (const file of files) {
+      const id = PART_FILE.exec(file)?.[1];
+      if (id !== undefined) {
+        if (listed.has(id)) continue;
+        // A part is only ever written for an upload whose record is there, so
+        // with no record now the upload was finished or cancelled.
+        if (!gone.has(id)) gone.set(id, !(await exists(`${id}.upload.json`)));
+        if (gone.get(id)) await remove(join(rootDir, file));
+        continue;
+      }
+      const name = DATA_FILE.exec(file)?.[1];
+      if (name === undefined && !file.endsWith(".tmp")) continue;
+      const stat = await lstat(join(rootDir, file)).catch(() => null);
+      // The real clock, as the file's time is: `now` may be a test's.
+      if (!stat || Date.now() - stat.mtimeMs < UPLOAD_LIFETIME_MS) continue;
+      if (name === undefined) await remove(join(rootDir, file));
+      else {
+        await inTurn(name, async () => {
+          const record = await readRecord(name).catch(() => undefined); // damaged: not ours to judge
+          if (record !== undefined && record?.data !== file) await remove(join(rootDir, file));
+        });
+      }
+    }
   }
 
   async function put(key: string, body: Uint8Array | ReadableStream<Uint8Array>, meta: StoredMeta) {
@@ -283,17 +327,22 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
         return id;
       },
 
-      async putPart(key, id, part, body) {
-        if (!(await readUpload(key, id))) return null;
+      async putPart(key, id, part, body, maxBytes) {
+        if (!(await readUpload(key, id))) return { refused: "not-found" };
         const tag = newId();
         const file = `${id}.${part}.${tag}.part`;
+        // Under another name until it is whole, so a part is never joined or
+        // replaced half written.
+        const arriving = join(rootDir, `${file}.tmp`);
         const reader = body.getReader();
+        let size = 0;
         try {
-          await create(join(rootDir, file), async (handle) => {
+          await create(arriving, async (handle) => {
             for (;;) {
               const { done, value } = await reader.read();
               if (done) return;
               await writeAll(handle, value);
+              size += value.byteLength;
             }
           });
         } catch (error) {
@@ -301,16 +350,25 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
           throw error;
         }
         return inTurn(id, async () => {
-          // Finished or cancelled while the part arrived: it belongs to nothing.
-          if (!(await readUpload(key, id))) {
-            await remove(join(rootDir, file));
-            return null;
+          try {
+            // Finished or cancelled while the part arrived: it belongs to nothing.
+            if (!(await readUpload(key, id))) return { refused: "not-found" };
+            const others = await partFiles(id);
+            // One upload never holds more than a file may be.
+            if (maxBytes !== undefined) {
+              let held = size;
+              for (const other of others) {
+                if (other.part !== part) held += (await lstat(join(rootDir, other.file))).size;
+              }
+              if (held > maxBytes) return { refused: "too-large" };
+            }
+            await rename(arriving, join(rootDir, file));
+            // The last send of a part number is the one that counts.
+            for (const other of others) if (other.part === part) await remove(join(rootDir, other.file));
+            return tag;
+          } finally {
+            await remove(arriving); // gone already when it was renamed
           }
-          // The last send of a part number is the one that counts.
-          for (const other of await partFiles(id)) {
-            if (other.part === part && other.file !== file) await remove(join(rootDir, other.file));
-          }
-          return tag;
         });
       },
 

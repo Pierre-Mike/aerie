@@ -78,12 +78,19 @@ export function memoryStorage(opts: MemoryStorageOpts = {}): Storage {
         uploads.set(id, { key, meta, started: now(), parts: new Map() });
         return id;
       },
-      async putPart(key, id, part, body) {
-        if (!upload(key, id)) return null;
+      async putPart(key, id, part, body, maxBytes) {
+        if (!upload(key, id)) return { refused: "not-found" };
         const bytes = await collect(body);
-        const tag = newId();
         // Looked up again: it may have been finished or cancelled meanwhile.
-        return upload(key, id)?.parts.set(part, { tag, bytes }) ? tag : null;
+        const found = upload(key, id);
+        if (!found) return { refused: "not-found" };
+        // One upload never holds more than a file may be.
+        let held = bytes.byteLength;
+        for (const [number, other] of found.parts) if (number !== part) held += other.bytes.byteLength;
+        if (maxBytes !== undefined && held > maxBytes) return { refused: "too-large" };
+        const tag = newId();
+        found.parts.set(part, { tag, bytes });
+        return tag;
       },
       async finishUpload(key, id, parts, maxBytes) {
         const found = upload(key, id);

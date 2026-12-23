@@ -217,19 +217,29 @@ export function storageContract(name: string, make: MakeStorage, { sendPart, min
       expect(kind(await s.cancelUpload("a", id))).toBe("ok");
     });
 
-    it("refuses a total over maxBytes, and ends the upload", async () => {
+    it("refuses a total over maxBytes, and keeps the file that was there", async () => {
       const max = 5 * MIB + 10;
       const s = await make({ maxBytes: max });
       expect(kind(await s.signPart("a", "any", 1, { size: max + 1 }))).toBe("too-large");
+      value(await s.put("a", "old", { contentType: "text/plain" }));
       const id = await start(s, "a");
-      const parts = [
-        await send(s, s, "", "a", id, 1, filled(5 * MIB, 1)),
-        await send(s, s, "", "a", id, 2, filled(11, 2)),
-      ];
-      expect(kind(await s.finishUpload("a", id, parts))).toBe("too-large");
-      expect(kind(await s.head("a"))).toBe("not-found");
-      expect(await keysOf(s)).toEqual([]);
-      gone(await s.finishUpload("a", id, [parts[0]!]), true);
+      const first = await send(s, s, "", "a", id, 1, filled(5 * MIB, 1));
+      // The part that takes the upload over the limit is turned away as it
+      // arrives where aerie serves the URL. R2 takes it, and the finish refuses.
+      const signed = value(await s.signPart("a", id, 2));
+      const second = await sendPart(s, signed, { key: "a", uploadId: id, part: 2 }, filled(11, 2));
+      expect(second.status).toBe(miniflare ? 200 : 413);
+      if (miniflare) {
+        expect(kind(await s.finishUpload("a", id, [first, { part: 2, tag: second.tag }]))).toBe("too-large");
+        gone(await s.finishUpload("a", id, [first]), true); // the upload is over
+      } else {
+        // The upload holds what it held, and a part that fits is still taken.
+        const fits = await send(s, s, "", "a", id, 2, filled(10, 2));
+        expect(kind(await s.cancelUpload("a", id))).toBe("ok");
+        gone(await s.finishUpload("a", id, [first, fits]), true);
+      }
+      expect(await value(await s.get("a")).text()).toBe("old");
+      expect(value(await s.list()).items).toEqual([{ key: "a", size: 3, contentType: "text/plain" }]);
     }, 30_000);
 
     it("finishes once, and cancels as often as asked", async () => {

@@ -33,7 +33,12 @@ export type R2SigningOpts = {
 
 export type R2StorageOpts = StorageOpts & R2SigningOpts;
 
-function r2Signer({ accountId, bucketName, accessKeyId, secretAccessKey, now = Date.now }: R2SigningOpts): Signer | null {
+type R2Signer = Signer & {
+  /** A URL for S3's ListParts, which the binding has no call for. */
+  listParts(key: string, uploadId: string, after: string | undefined): Promise<string>;
+};
+
+function r2Signer({ accountId, bucketName, accessKeyId, secretAccessKey, now = Date.now }: R2SigningOpts): R2Signer | null {
   if (!accountId || !bucketName || !accessKeyId || !secretAccessKey) return null;
   const base = {
     host: `${accountId}.r2.cloudflarestorage.com`,
@@ -83,7 +88,41 @@ function r2Signer({ accountId, bucketName, accessKeyId, secretAccessKey, now = D
       });
       return { url, method: "PUT", headers: {}, expiresAt };
     },
+    listParts: (key, uploadId, after) =>
+      presignUrl({
+        ...base,
+        method: "GET",
+        path: `/${bucketName}/${key}`,
+        query: { uploadId, ...(after !== undefined && { "part-number-marker": after }) },
+        expiresIn: 60,
+        now: times(60).now,
+      }),
   };
+}
+
+/**
+ * The size of each part R2 holds for an upload, by part number, or null when
+ * R2's S3 API does not answer as expected. A page lists 1,000 parts.
+ */
+async function partSizes(signer: R2Signer, key: string, uploadId: string): Promise<Map<number, number> | null> {
+  const sizes = new Map<number, number>();
+  let after: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    const res = await fetch(await signer.listParts(key, uploadId, after));
+    if (!res.ok) return null;
+    const xml = await res.text();
+    if (!xml.includes("<ListPartsResult")) return null;
+    for (const [, part] of xml.matchAll(/<Part>(.*?)<\/Part>/gs)) {
+      const number = /<PartNumber>(\d+)<\/PartNumber>/.exec(part!)?.[1];
+      const size = /<Size>(\d+)<\/Size>/.exec(part!)?.[1];
+      if (number === undefined || size === undefined) return null;
+      sizes.set(Number(number), Number(size));
+    }
+    if (!/<IsTruncated>true<\/IsTruncated>/.test(xml)) return sizes;
+    after = /<NextPartNumberMarker>(\d+)<\/NextPartNumberMarker>/.exec(xml)?.[1];
+    if (after === undefined) return null;
+  }
+  return null;
 }
 
 const summary = (object: R2Object): FileSummary => {
@@ -103,6 +142,7 @@ const PART_ERRORS: Record<number, string> = {
 
 /** Without the four signing values, `signUpload` and `signDownload` fail and the rest works. */
 export function r2Storage(bucket: R2Bucket, opts: R2StorageOpts = {}): Storage {
+  const signer = r2Signer(opts);
   return createStorage(
     {
       async put(key, body, { contentType, metadata }) {
@@ -154,10 +194,23 @@ export function r2Storage(bucket: R2Bucket, opts: R2StorageOpts = {}): Storage {
         return upload.uploadId;
       },
       async finishUpload(key, uploadId, parts, maxBytes) {
+        const upload = bucket.resumeMultipartUpload(key, uploadId);
         let object: R2Object;
         try {
+          // Joining replaces what the key holds, so the sizes are added up
+          // first, from S3's ListParts, and an upload over the limit is dropped
+          // without touching the file.
+          if (maxBytes !== undefined && signer) {
+            const sizes = await partSizes(signer, key, uploadId).catch(() => null);
+            let size = 0;
+            for (const { part } of parts) size += sizes?.get(part) ?? 0;
+            if (size > maxBytes) {
+              await upload.abort();
+              return { refused: "too-large" };
+            }
+          }
           const sent = parts.map(({ part, tag }) => ({ partNumber: part, etag: tag }));
-          object = await bucket.resumeMultipartUpload(key, uploadId).complete(sent);
+          object = await upload.complete(sent);
         } catch (error) {
           const code = errorCode(error);
           if (code === NO_SUCH_UPLOAD) return { refused: "not-found" };
@@ -165,8 +218,9 @@ export function r2Storage(bucket: R2Bucket, opts: R2StorageOpts = {}): Storage {
           if (why !== undefined) return { refused: "invalid", why };
           throw error;
         }
-        // R2 tells the size only once the parts are joined, so a file over the
-        // limit is removed here, and with it what the key held before.
+        // Without signing values, or when ListParts gave no answer, the size is
+        // only known now: a file over the limit is removed, and with it what the
+        // key held before.
         if (maxBytes !== undefined && object.size > maxBytes) {
           await bucket.delete(key);
           return { refused: "too-large" };
@@ -181,7 +235,7 @@ export function r2Storage(bucket: R2Bucket, opts: R2StorageOpts = {}): Storage {
         }
       },
     },
-    r2Signer(opts),
+    signer,
     opts,
   );
 }
