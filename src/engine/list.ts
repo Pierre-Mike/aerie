@@ -91,7 +91,7 @@ export async function fetchPage(source: PageSource, list: ParsedList): Promise<P
     const batch = await listQuery(db, table, { ...list, rule, after, take }).execute();
     for (const raw of batch) {
       // The position holds stored values, as the next query compares them.
-      after = { value: raw[sort.field] as Position["value"], id: raw.id as string };
+      after = { value: raw[sort.field] as Position["value"], id: raw["id"] as string };
       const row = decode(raw);
       if (allowed(row)) found.push({ row, position: after });
       if (found.length > limit) break;

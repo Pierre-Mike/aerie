@@ -426,7 +426,7 @@ function entityStore(
   const writes: Writes = {
     async create(values, auth, opened) {
       let row: Row = { id: crypto.randomUUID(), ...values };
-      if (entity.timestamps) row.createdAt = row.updatedAt = new Date().toISOString();
+      if (entity.timestamps) row["createdAt"] = row["updatedAt"] = new Date().toISOString();
       if (hooks.beforeCreate) row = await hooks.beforeCreate(row, hookCtx(auth));
       // A create rule is about the row that will be written, hook changes included.
       if (!writeAllowed(entity.policies.create, auth, row)) return FORBIDDEN;
@@ -532,7 +532,7 @@ function entityStore(
       const validated = validate(entity, await resolve(patch), "update");
       if (!validated.ok) return err("invalid", validated.message, validated.fields);
       const values: Row = validated.value;
-      delete values.id;
+      delete values["id"];
       // A new transaction reads the row again, so the row rule holds for what is written.
       return atomic((w, opened) => w.update(id, values, auth, opened ? null : found.value, opened));
     },

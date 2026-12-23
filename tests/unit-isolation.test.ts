@@ -38,7 +38,7 @@ const config = (hooks: Hooks<any> = {}) =>
 type DB = DbOf<ReturnType<typeof config>>;
 type Sent = { sql: string; parameters: readonly unknown[] }[];
 
-function setup(opts: { hooks?: Hooks<any>; probe?: boolean; rename?: (message: string) => string } = {}) {
+function setup(opts: { hooks?: Hooks<any>; probe?: boolean; rename?: ((message: string) => string) | undefined } = {}) {
   const { platform, raw } = nodeSqlitePlatform<DB>();
   raw.exec(`
     CREATE TABLE counters (id TEXT PRIMARY KEY, n INTEGER NOT NULL, ownerId TEXT, live INTEGER NOT NULL DEFAULT 1);

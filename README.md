@@ -58,28 +58,35 @@ npm install github:Pierre-Mike/aerie#<tag-or-commit>
 
 Bun does not run it, and does not need to: Bun and Wrangler resolve to the TypeScript sources, and the type checker falls back to them when `dist/` is missing. If `aerie` is in `trustedDependencies`, Bun runs `prepare`, which finds no build tools and leaves `dist/` out; the install still works.
 
-With no `dist/`, `tsc` checks aerie's sources with your compiler options, and `skipLibCheck` does not skip them. The `tsconfig.json` that `bun init` writes works as it is. Any other needs:
+With no `dist/`, `tsc` checks aerie's sources with your compiler options, and `skipLibCheck` does not skip them. The `tsconfig.json` needs these:
 
 ```jsonc
 {
   "compilerOptions": {
-    "moduleResolution": "Bundler",
+    "moduleResolution": "Bundler",      // not "NodeNext"
     "allowImportingTsExtensions": true, // the sources import each other as "./file.ts"
     "noEmit": true,                     // required by the line above
-    "lib": ["ES2022"],                  // or later
     "strict": true
   }
 }
 ```
 
-`exactOptionalPropertyTypes` and `noPropertyAccessFromIndexSignature` report errors inside aerie's sources, so leave them off. A Workers project made with `create-cloudflare` has to add `allowImportingTsExtensions` and raise `lib` to ES2022. An install that has `dist/` (the npm git install, or a packed tarball) reads the declarations and needs none of this.
+The `tsconfig.json` that `bun init` writes has all four. `exactOptionalPropertyTypes`, `noPropertyAccessFromIndexSignature`, `noUncheckedIndexedAccess`, `noImplicitOverride` and `verbatimModuleSyntax` may be on or off. `erasableSyntaxOnly` does not work: the sources use constructor parameter properties.
+
+`lib` may be older than ES2022. aerie asks for the two ES2022 parts it uses (`es2022.object` and `es2022.error`), so your own code sees those too.
+
+A Workers project made with `create-cloudflare` has to add `allowImportingTsExtensions`. The Node and Bun adapters (`aerie/adapters/bun-sqlite`, `node-sqlite`, `fs-storage`) also need `@types/node`, which `@types/bun` brings.
+
+An install that has `dist/` (the npm git install, or a packed tarball) reads the declarations and needs none of this.
+
+A Bun install from `github:` leaves out the tests and samples (`.gitattributes`). Other git URLs, such as `git+https://`, copy the whole repository.
 
 `hono`, `jose`, `jsep` and `kysely` come with aerie. Add these yourself when you import what needs them:
 
 | Import | Also install |
 |---|---|
 | `aerie/drizzle` | `drizzle-orm` |
-| `aerie/adapters/cloudflare` | `kysely-d1`, and `@cloudflare/workers-types` (or `wrangler types`) for the D1 and R2 types |
+| `aerie/adapters/cloudflare` | `kysely-d1`, and `@cloudflare/workers-types` (or `wrangler types`) for the D1 and R2 types; with `dist/` missing, list them in your `tsconfig.json` |
 | `aerie/adapters/node-sqlite` | `better-sqlite3`, and `@types/better-sqlite3` for its types |
 | `aerie/adapters/bun-sqlite` | nothing; `@types/bun` for the types |
 

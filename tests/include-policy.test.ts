@@ -47,8 +47,8 @@ const doors = [
 /** One post by alice and one by bob, with the given read policies. */
 async function seeded(policies: { users?: Policy; posts?: Policy }) {
   const cfg = buildConfig(SECRET);
-  if (policies.users) cfg.entities.users!.policies.read = policies.users;
-  if (policies.posts) cfg.entities.posts!.policies.read = policies.posts;
+  if (policies.users) cfg.entities["users"]!.policies.read = policies.users;
+  if (policies.posts) cfg.entities["posts"]!.policies.read = policies.posts;
   const platform = seededPlatform<DB>();
   const store = createStore<DB>(cfg, platform);
   const ids: string[] = [];
@@ -60,9 +60,9 @@ async function seeded(policies: { users?: Policy; posts?: Policy }) {
   return { cfg, platform, alicePost: ids[0]!, bobPost: ids[1]! };
 }
 
-const titles = (user: Row) => (user.posts as Row[]).map((p) => p.title).sort();
+const titles = (user: Row) => (user["posts"] as Row[]).map((p) => p["title"]).sort();
 const authors = (posts: Row[]) =>
-  Object.fromEntries(posts.map((p) => [p.title, p.author?.id ?? null]));
+  Object.fromEntries(posts.map((p) => [p["title"], p["author"]?.id ?? null]));
 
 describe.each(doors)("include and read policies, through the $door", ({ open }) => {
   const adminsOnly: Policy = { roles: ["admin"] };
@@ -83,7 +83,7 @@ describe.each(doors)("include and read policies, through the $door", ({ open }) 
     expect((await read("users", null, "posts", "alice")).posts).toEqual([]);
     const all: Row[] = await read("users", null, "posts");
     expect(all.length).toBeGreaterThan(0);
-    expect(all.flatMap((u) => u.posts)).toEqual([]);
+    expect(all.flatMap((u) => u["posts"])).toEqual([]);
   });
 
   it("row rule on a belongsTo target: only readable rows come back", async () => {
@@ -126,7 +126,7 @@ describe.each(doors)("include and read policies, through the $door", ({ open }) 
 
   it("a relation to a table that is not an entity gives no data", async () => {
     const { cfg, platform, alicePost } = await seeded({});
-    delete cfg.entities.users;
+    delete cfg.entities["users"];
     const read = open(cfg, platform);
 
     expect((await read("posts", admin, "author", alicePost)).author).toBeNull();
@@ -139,6 +139,6 @@ describe("include with auth: 'system'", () => {
     const store = createStore<DB>(cfg, platform);
 
     const res = await store.posts.get(alicePost, { auth: "system", include: ["author"] });
-    expect(res.ok && (res.value as Row).author).toMatchObject({ id: "alice" });
+    expect(res.ok && (res.value as Row)["author"]).toMatchObject({ id: "alice" });
   });
 });

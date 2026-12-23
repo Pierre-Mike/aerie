@@ -138,7 +138,7 @@ describe("validation on update", () => {
   it("a patch of undefined values writes nothing", async () => {
     const store = await open();
     const row = must(await store.items.create(item, system));
-    const res = must(await store.items.update(row.id, { sku: undefined }, system));
+    const res = must(await store.items.update(row.id, { sku: undefined as never }, system));
     expect(res.updatedAt).toBe(row.updatedAt);
   });
 });
@@ -453,12 +453,12 @@ describe("fieldsFrom", () => {
 
   it("carries notNull and defaults across", () => {
     const fields = fieldsFrom(table);
-    expect(fields.name).toBe("string");
-    expect(fields.nick).toEqual({ type: "string", required: false });
-    expect(fields.status).toEqual({ type: "string", required: true, default: "new" });
-    expect(fields.rank).toEqual({ type: "int", required: false, default: 1 });
-    expect(fields.slug).toBe("string");
-    expect(fields.since).toEqual({
+    expect(fields["name"]).toBe("string");
+    expect(fields["nick"]).toEqual({ type: "string", required: false });
+    expect(fields["status"]).toEqual({ type: "string", required: true, default: "new" });
+    expect(fields["rank"]).toEqual({ type: "int", required: false, default: 1 });
+    expect(fields["slug"]).toBe("string");
+    expect(fields["since"]).toEqual({
       type: "datetime",
       required: false,
       default: "2024-01-01T00:00:00.000Z",
@@ -468,6 +468,6 @@ describe("fieldsFrom", () => {
   it("leaves an SQL default to the database", () => {
     // drizzle-orm's own `sql`, not Kysely's.
     const at = text("at").notNull().default(drizzleSql`CURRENT_TIMESTAMP`);
-    expect(fieldsFrom(sqliteTable("u", { at })).at).toEqual({ type: "string", required: false });
+    expect(fieldsFrom(sqliteTable("u", { at }))["at"]).toEqual({ type: "string", required: false });
   });
 });

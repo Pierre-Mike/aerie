@@ -1,5 +1,7 @@
 // Local filesystem storage adapter. Used by tests and Node deploys.
 
+// Node and Bun only. Needs @types/node installed (@types/bun brings it).
+/// <reference types="node" />
 import {
   mkdirSync,
   readFileSync,

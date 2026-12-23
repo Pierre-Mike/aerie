@@ -26,7 +26,7 @@ describe("CRUD request bodies", () => {
   });
 
   const send = (method: string, path: string, body: string, headers?: HeadersInit) =>
-    app.request(path, { method, body, headers });
+    app.request(path, { method, body, ...(headers && { headers }) });
 
   it("POST with malformed JSON is 400", async () => {
     const res = await send("POST", "/api/posts", MALFORMED, alice);
