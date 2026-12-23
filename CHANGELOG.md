@@ -12,7 +12,8 @@
 - `list` takes `where`, `orderBy`, `limit` and `cursor`, on the store, the routes and the typed client.
 - `store.transaction(async (tx) => ...)` on the SQLite adapters: every write in the block lands or none does. Each single `create`, `update` and `delete` is atomic with its hooks. On D1 `transaction` rejects with `TransactionError`.
 - A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
-- CI: type check, tests on Node and on Bun, and a check that installs the packed tarball.
+- CI: type check, tests on Node, on Bun and on a local Cloudflare D1, and a check that installs the packed tarball.
+- `test:d1` runs the store, route and HTTP suites on a local D1 through miniflare.
 - `llms.txt`, a one-page reference for coding agents, shipped in the package. A test keeps its export and error-kind lists equal to the code and runs its examples.
 - `testStore` and `seed` in `aerie/testing`: a store on an in-memory database with tables made from the config.
 

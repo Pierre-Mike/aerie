@@ -22,6 +22,9 @@ export function bearer(t: string): HeadersInit {
   return { Authorization: `Bearer ${t}`, "Content-Type": "application/json" };
 }
 
+/** True under vitest.d1.config.ts, where `nodeSqlitePlatform` above is a local D1. */
+export const onD1 = process.env.AERIE_TEST_D1 === "1";
+
 const SEED_USER_IDS = ["alice", "bob", "u1", "admin1", "a1"] as const;
 
 /** In-memory SQLite with the schema applied and users seeded. No app. */
