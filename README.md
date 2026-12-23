@@ -278,11 +278,17 @@ if (res.ok) {
 | Option | Meaning |
 |---|---|
 | `where` | A value means equality; `{ in: [...] }`, `gt`, `gte`, `lt`, `lte` otherwise. All conditions are joined with AND. `null` (or `{ null: true }`) finds unset optional fields, `{ null: false }` the set ones. Bools take equality, `in` and `null`. An empty `in` matches nothing; a condition that is `undefined` is left out |
-| `orderBy` | One field, `"title"` ascending or `"-title"` descending, with `id` as tie-breaker. Default `"id"` |
+| `orderBy` | One field, `"title"` ascending or `"-title"` descending, with `id` as tie-breaker. Default `"-createdAt"` with `timestamps: true` (newest first), else `"id"` |
 | `limit` | Default 50, at most 200. Anything else is `invalid` |
 | `cursor` | The `nextCursor` of the page before, with the same `orderBy`. Anything else is `invalid` |
 
 The fields you can filter and sort on are the entity's `fields`, `id`, and with `timestamps: true` `createdAt` and `updatedAt`. An unknown field or a value of the wrong type is `invalid`, with `fields` naming it. `datetime` fields compare as text, so keep them in one format and zone. Paging continues after the last row's sort value and id, not by offset, so rows added or removed between pages do not shift it.
+
+With `timestamps: true`, the default order reads `createdAt`, then `id`. `testStore` creates the index for it. You create your production tables, so add it there too:
+
+```sql
+CREATE INDEX "orders_createdAt_id" ON "orders" ("createdAt", "id");
+```
 
 On the routes the same options are query parameters, and the body is `{ "rows": [...], "nextCursor": "..." | null }`:
 

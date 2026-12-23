@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed (breaking)
+
+- `list` with no `orderBy` returns the newest rows first (`-createdAt`, then `id`) on entities with `timestamps: true`; it was `id` order. To upgrade: pass `orderBy: "id"` for the old order, restart paging (a cursor from the old default is `invalid`), and create an index on `("createdAt", "id")`.
+
 ### Added
 
 - In-process store: `createStore` runs the entities without HTTP, and `buildApp(cfg, platform, { crud: false })` turns the generated routes off.

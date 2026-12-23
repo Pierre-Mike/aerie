@@ -41,6 +41,10 @@ async function createTable(db: Kysely<any>, name: string, entity: EntityDef): Pr
   }
   for (const field of managed) table = table.addColumn(field, "text", (c) => c.notNull());
   await table.execute();
+  // What the default list order reads.
+  if (entity.timestamps) {
+    await db.schema.createIndex(`${name}_createdAt_id`).on(name).columns(["createdAt", "id"]).execute();
+  }
 }
 
 /** The SQLite adapter of the runtime we are on. The other one is never loaded. */

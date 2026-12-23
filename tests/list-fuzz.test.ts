@@ -247,20 +247,42 @@ describe("list, checked against the in-memory evaluator on random input", () => 
       const rule = makeRule(seed);
       const store = createStore<DB>(config(rule), platform);
       const auth = pick(CALLERS);
-      const field = pick(SORTS);
-      const desc = int(2) === 1;
+      const [sortField, sortDesc] = [pick(SORTS), int(2) === 1];
+      // Every seventh list names no orderBy: newest first, as these rows have timestamps.
+      // Chosen by the seed, so the random picks stay the same.
+      const byDefault = seed % 7 === 0;
+      const field = byDefault ? "createdAt" : sortField;
+      const desc = byDefault || sortDesc;
       const limit = pick([1, 3, 7, 50, 200]);
       const decision = evaluate({ rule }, auth);
       if (decision.effect !== "rule") continue;
       if (compileRule(rule, { auth: auth ?? {} }, columnsOf(things))) inSqlCount++;
       else inMemoryCount++;
       const expected = sorted(rows.filter(decision.predicate), field, desc);
-      const got = await every(store, { auth, orderBy: `${desc ? "-" : ""}${field}`, limit });
+      const orderBy = byDefault ? undefined : (`${desc ? "-" : ""}${field}` as const);
+      const got = await every(store, { auth, orderBy, limit });
       if (got.join() !== expected.join()) wrong.push(`${rule} [${CALLERS.indexOf(auth)}] ${field}`);
     }
     expect(wrong.slice(0, 5)).toEqual([]);
     expect(inSqlCount).toBeGreaterThan(50 / EVERY);
     expect(inMemoryCount).toBeGreaterThan(50 / EVERY);
+  }, 60_000);
+
+  it("pages the default order with no gap or repeat when many rows share a timestamp", async () => {
+    // 130 rows on 3 timestamps, then on 1.
+    for (const stamps of [3, 1]) {
+      const rows = makeRows(14, 130).map((r) => (stamps === 1 ? { ...r, createdAt: STAMPS[0]! } : r));
+      const platform = await platformWith(rows);
+      for (const rule of [undefined, "row.b == true || row.n >= 5", "!(row.b != true)"]) {
+        const store = createStore<DB>(config(rule), platform);
+        const decision = evaluate(rule ? { rule } : "public", null);
+        const allowed = rows.filter((r) => decision.effect === "allow" || (decision.effect === "rule" && decision.predicate(r)));
+        for (const limit of [1, 7, 50]) {
+          const got = await every(store, { auth: null, limit });
+          expect(got, `${stamps} ${rule} ${limit}`).toEqual(sorted(allowed, "createdAt", true));
+        }
+      }
+    }
   }, 60_000);
 
   it("a caller's where can only narrow what the rule allows", async () => {
@@ -286,7 +308,7 @@ describe("list, checked against the in-memory evaluator on random input", () => 
       ];
       for (const [where, test] of wheres) {
         const got = await every(store, { auth, where, limit: 9 });
-        expect(got, `${rule} ${JSON.stringify(where)}`).toEqual(sorted(allowed.filter(test), "id", false));
+        expect(got, `${rule} ${JSON.stringify(where)}`).toEqual(sorted(allowed.filter(test), "createdAt", true));
       }
     }
   }, 60_000);

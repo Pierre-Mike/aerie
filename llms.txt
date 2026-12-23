@@ -64,8 +64,8 @@ export type DB = DbOf<typeof cfg>;              // row types; never write them b
 
 ## Open a store (Bun) and write app functions
 `createStore(cfg, platform)` makes no tables: write the SQL (string, datetime, file as TEXT; int, bool as INTEGER;
-`id TEXT PRIMARY KEY`; NOT NULL for required fields; `createdAt`, `updatedAt` TEXT with timestamps). `testStore` makes
-them for you.
+`id TEXT PRIMARY KEY`; NOT NULL for required fields; `createdAt`, `updatedAt` TEXT and an index on `(createdAt, id)`
+with timestamps). `testStore` makes them for you.
 ```ts
 // file: server.ts
 import { buildApp, createStore } from "aerie";
@@ -158,7 +158,7 @@ it("works as documented", async () => {
 - `denied`: the policy refuses the caller whatever the row (not signed in, wrong role). `forbidden`: a row rule refuses
   this row. `relation-not-found`: a `belongsTo` fk names no row. Other database errors are thrown.
 - `list` applies the read rule first, then `where`, `orderBy` and `limit`: a page holds up to `limit` rows the caller
-  may read, and a stranger gets no rows, not an error. Without `orderBy` rows come by `id`, which is random.
+  may read, and a stranger gets no rows, not an error. Without `orderBy`: newest first with timestamps, else by `id`.
   `nextCursor` is `null` on the last page; pass it back with the same `orderBy`. A bad `where`, `orderBy`, `limit` or
   `cursor` is `invalid`. `where: { dueAt: null }` finds unset, `{ dueAt: { null: false } }` set (over HTTP
   `where[dueAt][null]=true` or `false`). Rows made in the same millisecond tie on `createdAt` and then sort by id: to

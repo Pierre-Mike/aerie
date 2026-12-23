@@ -29,7 +29,7 @@ export type OrderBy<R> = Column<R> | `-${Column<R>}`;
 
 export type ListQuery<R> = {
   where?: Where<R> | undefined;
-  /** Default `"id"`. */
+  /** Default `"-createdAt"` on an entity with timestamps, `"id"` on one without. */
   orderBy?: OrderBy<R> | undefined;
   /** Default 50, at most 200. */
   limit?: number | undefined;
@@ -63,7 +63,11 @@ type Report = (name: string, problem: string, message?: string) => void;
 const OPS: readonly string[] = ["in", "null", "gt", "gte", "lt", "lte"];
 
 /** Check the options of a `list` call, collecting every bad one. */
-export function parseList(columns: Columns, query: ListQuery<Record<string, unknown>>): Parsed {
+export function parseList(
+  columns: Columns,
+  query: ListQuery<Record<string, unknown>>,
+  unordered: Sort,
+): Parsed {
   const fields: FieldProblem[] = [];
   let message = "";
   const report: Report = (name, problem, text = `field ${name} ${problem}`) => {
@@ -72,7 +76,7 @@ export function parseList(columns: Columns, query: ListQuery<Record<string, unkn
   };
 
   const conditions = parseWhere(columns, query.where, report);
-  const sort = parseSort(columns, query.orderBy, report);
+  const sort = query.orderBy === undefined ? unordered : parseSort(columns, query.orderBy, report);
   const limit = parseLimit(query.limit, report);
   const after = sort ? parseCursor(query.cursor, sort, report) : null;
 
@@ -135,7 +139,6 @@ function addCondition(
 }
 
 function parseSort(columns: Columns, orderBy: unknown, report: Report): Sort | null {
-  if (orderBy === undefined) return { field: "id", desc: false };
   if (typeof orderBy !== "string") {
     report("orderBy", "expected a field name", "orderBy must be a field name");
     return null;

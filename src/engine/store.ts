@@ -21,7 +21,7 @@ import type { Platform } from "./platform.ts";
 import { evaluate, rowAllowed, type Decision } from "./policy.ts";
 import { validate, type FieldProblem } from "./validate.ts";
 import { failedTable, notNullFailure, uniqueConflict } from "./conflict.ts";
-import { columnsOf } from "./columns.ts";
+import { columnsOf, defaultSort } from "./columns.ts";
 import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
 import { compileRule, type SqlFilter } from "./rule-sql.ts";
@@ -503,7 +503,7 @@ function entityStore(
     async list({ auth, include: names = [], ...query }) {
       const decision = decide(entity.policies.read, auth);
       if (decision.effect === "deny") return err("denied", decision.reason);
-      const parsed = parseList(columns, query);
+      const parsed = parseList(columns, query, defaultSort(entity));
       if (!parsed.ok) return err("invalid", parsed.message, parsed.fields);
 
       session.assertQueryable([name]);
