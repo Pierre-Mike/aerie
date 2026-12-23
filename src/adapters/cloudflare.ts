@@ -4,12 +4,20 @@ import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
 import type { Platform, Storage } from "../engine/platform.ts";
 
-export function cloudflarePlatform<DB>(d1: D1Database, r2?: R2Bucket): Platform<DB> {
+export function cloudflarePlatform<DB>(
+  d1: D1Database,
+  r2?: R2Bucket,
+  /** See `Platform.probe`. */
+  opts: { probe?: boolean } = {},
+): Platform<DB> {
   return {
     db: new Kysely<DB>({ dialect: new D1Dialect({ database: d1 }) }),
     storage: r2 ? r2Storage(r2) : undefined,
-    // D1 has no interactive transactions, and kysely-d1 throws on `begin`.
-    transactions: "none",
+    // D1 has no interactive transactions (kysely-d1 throws on `begin`), but a
+    // batch is one transaction.
+    transactions: "batch",
+    batch: (statements) => d1.batch(statements.map((s) => d1.prepare(s.sql).bind(...s.parameters))),
+    probe: opts.probe,
   };
 }
 

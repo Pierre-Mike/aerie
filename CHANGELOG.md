@@ -10,7 +10,8 @@
 - Entity files: `defineEntity`, `defineConfig`, and stores scoped with `only()` or a route's `uses`.
 - Every write is validated, with per-field errors, defaults and timestamps. Unique and not-null failures come back as `conflict` and `invalid`.
 - `list` takes `where`, `orderBy`, `limit` and `cursor`, on the store, the routes and the typed client.
-- `store.transaction(async (tx) => ...)` on the SQLite adapters: every write in the block lands or none does. Each single `create`, `update` and `delete` is atomic with its hooks. On D1 `transaction` rejects with `TransactionError`.
+- `store.transaction(async (tx) => ...)` on the SQLite adapters and on D1: every write in the block lands or none does. Each single `create`, `update` and `delete` is atomic with its hooks.
+- On D1 a transaction is one atomic batch: writes are queued, and guards abort the batch if a row that was read has changed (`conflict`) or a relation target is gone. `Platform.transactions` can be `"batch"`, with `Platform.batch` and `Platform.probe`; `cloudflarePlatform(d1, r2, { probe: false })` skips the trial batch per write. Inside a transaction on D1, `list` and `include` reject on a table with a write waiting, and `ctx.platform.db` is read-only. See "Transactions on D1" in the README. The guards rely on SQLite's `bad JSON path` error text, verified on local D1 only.
 - A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
 - CI: type check, tests on Node, on Bun and on a local Cloudflare D1, and a check that installs the packed tarball.
 - `test:d1` runs the store, route and HTTP suites on a local D1 through miniflare.

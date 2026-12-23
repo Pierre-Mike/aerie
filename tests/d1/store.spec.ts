@@ -27,7 +27,8 @@ await import("../posts.test.ts");
 await import("../relations.test.ts");
 await import("../routes.test.ts");
 await import("../storage.test.ts");
-// Not transaction.test.ts: D1 has no interactive transactions, so store.transaction is refused there.
+await import("../transaction.test.ts");
+await import("../unit.test.ts");
 
 afterAll(disposeLocalD1);
 
@@ -35,14 +36,14 @@ describe("local D1", () => {
   it("is what the suites above ran on, `testStore` included", async () => {
     const { testStore } = await import("../../src/testing.ts");
     const { platform } = await testStore({ jwt: { secret: "unused" }, entities: {} });
-    expect(platform.transactions ?? "none").toBe("none");
+    expect(platform.transactions).toBe("batch");
   });
 
   it("is what helpers.ts hands out: a failed insert carries D1's own error", async () => {
     const { onD1, seededPlatform } = await import("../helpers.ts");
     expect(onD1).toBe(true);
     const platform = seededPlatform<{ users: { id: string; name: string; email: string } }>();
-    expect(platform.transactions ?? "none").toBe("none");
+    expect(platform.transactions).toBe("batch");
     const again = { id: "alice", name: "alice", email: "again@example.com" };
     const error = await platform.db.insertInto("users").values(again).execute().catch((e: Error) => e);
     expect(error instanceof Error && error.message).toContain("D1_ERROR");

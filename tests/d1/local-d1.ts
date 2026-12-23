@@ -57,16 +57,24 @@ export function localD1Platform<DB>(): {
     // A failed statement fails the next query, where the test can see it.
     ready.catch(() => {});
   };
-  // As much of D1Database as kysely-d1 calls.
+  // As much of D1Database as kysely-d1 and the Cloudflare adapter call.
+  type Bound = { sql: string; params: unknown[] };
   const d1 = {
     prepare: (sql: string) => ({
       bind: (...params: unknown[]) => ({
+        sql,
+        params,
         all: async () => {
           await ready;
           return (await opened).prepare(sql).bind(...params).all();
         },
       }),
     }),
+    batch: async (statements: Bound[]) => {
+      await ready;
+      const real = await opened;
+      return real.batch(statements.map((s) => real.prepare(s.sql).bind(...s.params)));
+    },
   } as unknown as D1Database;
 
   return {

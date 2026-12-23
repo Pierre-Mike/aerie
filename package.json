@@ -207,6 +207,7 @@
     "bun-types": "^1.5.0",
     "drizzle-kit": "^0.31.10",
     "drizzle-orm": "^0.45.2",
+    "esbuild": "^0.25.12",
     "kysely-d1": "^0.3.0",
     "miniflare": "3.20250718.3",
     "typescript": "^5.9.3",
