@@ -5,10 +5,14 @@ import {
   collect,
   compareKeys,
   createStorage,
+  joinable,
+  newId,
   streamOf,
+  UPLOAD_LIFETIME_MS,
   type FileInfo,
   type Storage,
   type StorageOpts,
+  type StoredMeta,
 } from "./storage.ts";
 
 export type MemoryStorageOpts = StorageOpts & LocalSigningOpts;
@@ -16,6 +20,16 @@ export type MemoryStorageOpts = StorageOpts & LocalSigningOpts;
 /** Signs URLs under "http://localhost/_storage" with a random secret unless told otherwise. */
 export function memoryStorage(opts: MemoryStorageOpts = {}): Storage {
   const files = new Map<string, { info: FileInfo; bytes: Uint8Array }>();
+  // Uploads in parts, by id. Parts live here and never among the files.
+  type Upload = { key: string; meta: StoredMeta; started: number; parts: Map<number, { tag: string; bytes: Uint8Array }> };
+  const uploads = new Map<string, Upload>();
+  const now = opts.now ?? Date.now;
+  const old = (upload: Upload) => now() - upload.started >= UPLOAD_LIFETIME_MS;
+  /** The upload, if it was started for this key and is not too old. */
+  const upload = (key: string, id: string) => {
+    const found = uploads.get(id);
+    return found && found.key === key && !old(found) ? found : null;
+  };
   const copy = (info: FileInfo): FileInfo => ({ ...info, metadata: { ...info.metadata } });
   checkSecret(opts.secret); // now, not at the first signature
   let secret = opts.secret;
@@ -57,10 +71,49 @@ export function memoryStorage(opts: MemoryStorageOpts = {}): Storage {
       async delete(key) {
         files.delete(key);
       },
+      async startUpload(key, meta) {
+        // No timer: what nobody finished goes when the next upload starts.
+        for (const [id, found] of uploads) if (old(found)) uploads.delete(id);
+        const id = newId();
+        uploads.set(id, { key, meta, started: now(), parts: new Map() });
+        return id;
+      },
+      async putPart(key, id, part, body) {
+        if (!upload(key, id)) return null;
+        const bytes = await collect(body);
+        const tag = newId();
+        // Looked up again: it may have been finished or cancelled meanwhile.
+        return upload(key, id)?.parts.set(part, { tag, bytes }) ? tag : null;
+      },
+      async finishUpload(key, id, parts, maxBytes) {
+        const found = upload(key, id);
+        if (!found) return { refused: "not-found" };
+        const sent = (part: number) => {
+          const held = found.parts.get(part);
+          return held && { tag: held.tag, size: held.bytes.byteLength };
+        };
+        const joined = joinable(parts, sent, maxBytes);
+        // An upload over the limit is over, as it is on R2.
+        if (!("refused" in joined) || joined.refused === "too-large") uploads.delete(id);
+        if ("refused" in joined) return joined;
+        const bytes = new Uint8Array(joined.size);
+        let at = 0;
+        for (const { part } of parts) {
+          const held = found.parts.get(part)!.bytes;
+          bytes.set(held, at);
+          at += held.byteLength;
+        }
+        files.set(key, { info: { key, size: bytes.byteLength, ...found.meta }, bytes });
+        return { size: bytes.byteLength, ...(found.meta.contentType !== undefined && { contentType: found.meta.contentType }) };
+      },
+      async cancelUpload(key, id) {
+        if (uploads.get(id)?.key === key) uploads.delete(id);
+      },
     },
     {
       upload: (key, o) => local().upload(key, o),
       download: (key, o) => local().download(key, o),
+      part: (key, o) => local().part(key, o),
       verify: (request: Request) => local().verify(request),
     } as ReturnType<typeof localSigner>,
     opts,
