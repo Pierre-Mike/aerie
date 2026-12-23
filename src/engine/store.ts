@@ -25,7 +25,7 @@ import { columnsOf, defaultSort } from "./columns.ts";
 import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
 import { compileRule, type SqlFilter } from "./rule-sql.ts";
-import { expandIncludes } from "./include.ts";
+import { cursorKey, expandIncludes } from "./include.ts";
 import { TransactionError, transactionsOf, type Scope, type Transactions } from "./transaction.ts";
 import { GuardError } from "./unit.ts";
 import { kyselySession, type DynDb, type Row, type Session } from "./session.ts";
@@ -167,7 +167,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
       if (name === "only" || name === "transaction") {
         throw new Error(`'${name}' is a store method and cannot name an entity`);
       }
-      const built = entityStore(name, entity, shapes.get(name)!, cfg.entities, session, store, codecs, (write) =>
+      const built = entityStore(name, entity, shapes, cfg.entities, session, store, codecs, (write) =>
         atomic(name, writes, write),
       );
       writes[name] = built.writes;
@@ -218,6 +218,11 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // Checked here as well as in `defineConfig`, so the single-object config
   // fails at startup too, not later inside a hook.
   for (const [name, entity] of Object.entries(cfg.entities)) {
+    for (const [relation, { kind }] of Object.entries(entity.relations ?? {})) {
+      const taken = cursorKey(relation);
+      if (kind !== "hasMany" || !(shapes.get(name)!.columns.has(taken) || entity.relations![taken])) continue;
+      throw new Error(`entity '${name}': '${taken}' is where include puts the cursor of '${relation}', so rename it`);
+    }
     for (const used of entity.uses ?? []) {
       if (Object.hasOwn(store, used.name)) continue;
       throw new Error(`entity '${name}' uses '${used.name}', which is not an entity in this config`);
@@ -332,13 +337,14 @@ function shapeOf(entity: EntityDef) {
 function entityStore(
   name: string,
   entity: EntityDef,
-  { columns, blank }: ReturnType<typeof shapeOf>,
+  shapes: Map<string, ReturnType<typeof shapeOf>>,
   entities: Cfg["entities"],
   session: Session,
   store: AnyStore,
   codecs: Map<string, Codec>,
   atomic: <T>(write: (writes: Writes, opened: boolean) => Promise<Result<T>>) => Promise<Result<T>>,
 ): { api: EntityStore<Row>; writes: Writes } {
+  const { columns, blank } = shapes.get(name)!;
   const relations = entity.relations ?? {};
   const hooks = entity.hooks ?? {};
   const { encode } = codecs.get(name)!;
@@ -396,17 +402,28 @@ function entityStore(
   const include = (rows: Row[], names: string[], auth: StoreAuth) => {
     session.assertQueryable(names.filter((n) => Object.hasOwn(relations, n)).map((n) => relations[n]!.target));
     return expandIncludes(
-      { db: session.db, relations, decode, decideRead: (target) => decideRead(target, auth) },
+      {
+        db: session.db,
+        relations,
+        decode,
+        decideRead: (target) => decideRead(target, auth),
+        planOf: (target) => {
+          const def = entities[target];
+          // A table with no entity has no columns or rule to go by.
+          if (!def) return { sort: { field: "id", desc: false }, rule: null };
+          return { sort: defaultSort(def), rule: sqlRule(target, auth) };
+        },
+      },
       rows,
       names,
     );
   };
 
   /** The read rule as SQL, when there is a rule and it can be compiled. */
-  function sqlRule(auth: StoreAuth): SqlFilter | null {
-    const policy = entity.policies.read;
+  function sqlRule(table: string, auth: StoreAuth): SqlFilter | null {
+    const policy = entities[table]!.policies.read;
     if (auth === "system" || typeof policy !== "object" || !("rule" in policy)) return null;
-    return compileRule(policy.rule, { auth: auth ?? {} }, columns);
+    return compileRule(policy.rule, { auth: auth ?? {} }, shapes.get(table)!.columns);
   }
 
   /** Shared by get/update/delete: policy, fetch, then the row rule. */
@@ -515,7 +532,7 @@ function entityStore(
       if (!parsed.ok) return err("invalid", parsed.message, parsed.fields);
 
       session.assertQueryable([name]);
-      const rule = sqlRule(auth);
+      const rule = sqlRule(name, auth);
       const source = {
         db: session.db,
         table: name,

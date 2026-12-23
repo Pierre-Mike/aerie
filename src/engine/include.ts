@@ -1,9 +1,14 @@
-// `include`: related rows, one query per relation, under the target's read policy.
+// `include`: related rows under the target's read policy, with one query per
+// relation however many rows there are. A `hasMany` list is the first page of
+// `list` on the target: at most 200 rows a parent, in its default order, and
+// `<name>NextCursor` to read on with when there are more.
 
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { RelationDef } from "./types.ts";
 import { rowAllowed, type Decision } from "./policy.ts";
-import { inList } from "./list.ts";
+import { inList, listQuery, SCAN_BATCH, SCAN_MAX } from "./list.ts";
+import { encodeCursor, MAX_LIMIT, type Page, type Position, type Sort } from "./list-options.ts";
+import type { SqlFilter } from "./rule-sql.ts";
 
 type Row = Record<string, unknown>;
 
@@ -13,7 +18,12 @@ export type IncludeSource = {
   /** The caller's read decision on a target table. */
   decideRead: (target: string) => Decision;
   decode: (table: string, row: Row) => Row;
+  /** The default order of a target, and its read rule as SQL where it compiles. */
+  planOf: (target: string) => { sort: Sort; rule: SqlFilter | null };
 };
+
+/** What `hasMany` adds beside the list itself. */
+export const cursorKey = (relation: string) => `${relation}NextCursor`;
 
 const isSet = (value: unknown) => value !== undefined && value !== null;
 
@@ -27,45 +37,106 @@ export async function expandIncludes(
   for (const name of new Set(includes)) {
     if (!Object.hasOwn(source.relations, name)) continue;
     const rel = source.relations[name]!;
-    const belongsTo = rel.kind === "belongsTo";
-    const keys = rows.map((row) => row[belongsTo ? rel.fk : "id"]);
-    const related = await readRelated(source, rel.target, belongsTo ? "id" : rel.fk, keys);
-    const groups = groupBy(related, belongsTo ? "id" : rel.fk);
+    if (rel.kind === "hasMany") {
+      const pages = await readChildren(source, rel.target, rel.fk, rows.map((row) => String(row["id"])));
+      for (const result of results) {
+        const page = pages.get(String(result["id"]));
+        result[name] = page?.rows ?? [];
+        result[cursorKey(name)] = page?.nextCursor ?? null;
+      }
+      continue;
+    }
+    const keys = rows.map((row) => row[rel.fk]);
+    const targets = await readTargets(source, rel.target, keys);
     results.forEach((result, i) => {
-      const matches = (isSet(keys[i]) && groups.get(String(keys[i]))) || [];
+      const match = isSet(keys[i]) ? targets.get(String(keys[i])) : undefined;
       // Copied, so rows that share a relation do not share an object.
-      const copies = matches.map((match) => ({ ...match }));
-      result[name] = belongsTo ? (copies[0] ?? null) : copies;
+      result[name] = match ? { ...match } : null;
     });
   }
   return results;
 }
 
-/** The rows of `target` the caller may read whose `column` is one of `keys`. */
-async function readRelated(
+/** The rows of `target` the caller may read whose id is one of `keys`, by id. */
+async function readTargets(
   { db, decideRead, decode }: IncludeSource,
   target: string,
-  column: string,
   keys: unknown[],
-): Promise<Row[]> {
+): Promise<Map<string, Row>> {
   const decision = decideRead(target);
   const wanted = [...new Set(keys.filter(isSet))];
-  if (decision.effect === "deny" || wanted.length === 0) return [];
+  if (decision.effect === "deny" || wanted.length === 0) return new Map();
   const found = await db
     .selectFrom(target)
     .selectAll()
-    .where(() => inList(column, wanted))
+    .where(() => inList("id", wanted))
     .execute();
-  return found.map((row) => decode(target, row)).filter((row) => rowAllowed(decision, row));
+  const rows = found.map((row) => decode(target, row)).filter((row) => rowAllowed(decision, row));
+  return new Map(rows.map((row) => [String(row["id"]), row]));
 }
 
-function groupBy(rows: Row[], column: string): Map<string, Row[]> {
-  const groups = new Map<string, Row[]>();
-  for (const row of rows) {
-    const key = String(row[column]);
-    const group = groups.get(key);
-    if (group) group.push(row);
-    else groups.set(key, [row]);
+/** The position of each row within its parent's list. Not a column of the table. */
+const RANK = "aerie_rank";
+
+/** For each parent, the first page of the rows of `target` the caller may read. */
+async function readChildren(
+  { db, decideRead, decode, planOf }: IncludeSource,
+  target: string,
+  fk: string,
+  parents: string[],
+): Promise<Map<string, Page<Row>>> {
+  const decision = decideRead(target);
+  if (decision.effect === "deny") return new Map();
+  const { sort, rule } = planOf(target);
+  // One row past the page is kept, to know whether there are more.
+  const found = new Map<string, { row: Row; position: Position }[]>();
+  const add = (raw: Row, position: Position) => {
+    const row = decode(target, raw);
+    // Run on every row, so SQL can never widen a rule.
+    if (!rowAllowed(decision, row)) return;
+    const parent = String(raw[fk]);
+    const group = found.get(parent);
+    if (!group) found.set(parent, [{ row, position }]);
+    else if (group.length <= MAX_LIMIT) group.push({ row, position });
+  };
+  const positionOf = (raw: Row): Position => ({ value: raw[sort.field] as Position["value"], id: raw["id"] as string });
+
+  if (decision.effect === "allow" || rule) {
+    // SQL applies the whole rule, so one query takes each parent's first rows.
+    const direction = sql.raw(sort.desc ? "desc" : "asc");
+    const columns = sort.field === "id" ? ["id"] : [sort.field, "id"];
+    const order = sql.join(columns.map((column) => sql`${sql.ref(column)} ${direction}`));
+    const rank = sql<number>`row_number() over (partition by ${sql.ref(fk)} order by ${order})`.as(RANK);
+    const rows: Row[] = await db
+      .selectFrom((from) => {
+        const inner = from.selectFrom(target).selectAll().select(rank).where(() => inList(fk, parents));
+        return (rule ? inner.where((eb) => rule(eb)) : inner).as("ranked");
+      })
+      .selectAll()
+      .where(RANK as never, "<=", (MAX_LIMIT + 1) as never)
+      .orderBy(RANK as never)
+      .execute();
+    for (const { [RANK]: _, ...raw } of rows) add(raw, positionOf(raw));
+  } else {
+    // A rule checked here: read on, as `list` does, for the parents not yet full.
+    let pending = parents;
+    let after: Position | null = null;
+    let take = Math.max(MAX_LIMIT + 1, SCAN_BATCH);
+    while (pending.length > 0) {
+      const conditions = [{ field: fk, op: "in" as const, value: pending }];
+      const batch: Row[] = await listQuery(db, target, { rule: null, conditions, sort, after, take }).execute();
+      for (const raw of batch) add(raw, (after = positionOf(raw)));
+      if (batch.length < take) break;
+      pending = pending.filter((parent) => (found.get(parent)?.length ?? 0) <= MAX_LIMIT);
+      take = Math.min(take * 2, SCAN_MAX);
+    }
   }
-  return groups;
+
+  return new Map(
+    [...found].map(([parent, all]) => {
+      const page = all.slice(0, MAX_LIMIT);
+      const nextCursor = all.length > MAX_LIMIT ? encodeCursor(sort, page[MAX_LIMIT - 1]!.position) : null;
+      return [parent, { rows: page.map((each) => each.row), nextCursor }];
+    }),
+  );
 }

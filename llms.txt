@@ -78,7 +78,7 @@ export const store = createStore<DB>(cfg, platform);
 export const app = buildApp(cfg, platform);                           // Hono app; { crud: false }: no /api/<entity>
 export const verify = createVerifier(cfg.jwt);                        // await verify(token): { ok, value: Auth }
 ```
-App rules are plain functions over the store. In a transaction use `tx`, never `store`:
+App rules are plain functions over the store. In a transaction use `tx`, never `store` or `platform.db`:
 ```ts
 // file: order.ts
 import type { Auth, Store, TxStore } from "aerie";
@@ -163,6 +163,7 @@ it("works as documented", async () => {
   `cursor` is `invalid`. `where: { dueAt: null }` finds unset, `{ dueAt: { null: false } }` set (over HTTP
   `where[dueAt][null]=true` or `false`). Rows made in the same millisecond tie on `createdAt` and then sort by id: to
   test an order, `await Bun.sleep(2)` between creates.
+- An included `hasMany` holds 200 rows at most, and `<name>NextCursor`: `null`, or pass it to `list` with `where` on the fk.
 - `await store.transaction(async (tx) => ...)` commits only if every write succeeded: return a failed result to get it
   back; ignore one, or throw, and it rejects. No nesting. On D1, one batch: no `list`/`include` of a table it wrote; a
   row changed meanwhile is a `conflict`, single writes too, after its after hooks ran.
@@ -176,7 +177,6 @@ it("works as documented", async () => {
 - Do not write raw queries (`platform.db`) for what the store covers: they skip policies and validation.
 - Do not pass `"system"` from a request handler (pass the caller's `auth`), or put app rules in hooks (write a function
   that uses the store). Do not call the store without `await`, or use `res.value` without checking `res.ok`.
-- Inside a transaction use `tx`, not `store` or `platform.db`.
 
 ## Every export
 Each name is listed once, under the first module below that exports it.

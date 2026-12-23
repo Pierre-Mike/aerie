@@ -417,7 +417,21 @@ await store.posts.update(post.id, { title: "edited" }, { auth });
 await store.posts.delete(post.id, { auth: "system" });
 ```
 
-An included relation (`include` in the store, `?include=` on the routes) never shows more than a direct read of that entity would. The target's `read` policy applies to the same caller: a related row they may not read is `null` for `belongsTo` and left out of a `hasMany` list. Each relation is loaded with one query, however many rows the page has. A relation that points at a table with no entity in the config comes back empty for everyone but `"system"`.
+An included relation (`include` in the store, `?include=` on the routes) never shows more than a direct read of that entity would. The target's `read` policy applies to the same caller: a related row they may not read is `null` for `belongsTo` and left out of a `hasMany` list. However many rows the page has, a relation is one query (a read rule that cannot run as SQL may take a few). A relation that points at a table with no entity in the config comes back empty for everyone but `"system"`.
+
+An included `hasMany` is the first page of `list` on the target, for each row: at most 200 related rows the caller may read, in the target's default order (newest first with timestamps, else by `id`). Beside the list, `<name>NextCursor` is `null` when that is all of them. Otherwise it is the cursor for the rest:
+
+```ts
+const res = await store.users.get(id, { auth, include: ["posts"] });
+// { ..., posts: [...], postsNextCursor: "..." | null }
+await store.posts.list({ auth, where: { authorId: id }, cursor: postsNextCursor });
+```
+
+A field or relation may not be called `<name>NextCursor` when `<name>` is a `hasMany` relation: `createStore` throws. Index the foreign key with the default order, or each include scans the target table:
+
+```sql
+CREATE INDEX "posts_authorId_createdAt_id" ON "posts" ("authorId", "createdAt", "id");   -- without timestamps: ("authorId", "id")
+```
 
 Every call says who is asking. Pass an `Auth` (or `null` for anonymous) and the entity's policies apply, exactly as on the routes. Pass `"system"` to skip policy checks from trusted code that enforces its own rules. Validation, relation checks and hooks always run. Expected failures come back as values; the store doesn't throw for them.
 
