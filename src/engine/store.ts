@@ -26,7 +26,7 @@ import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
 import { compileRule, type SqlFilter } from "./rule-sql.ts";
 import { expandIncludes } from "./include.ts";
-import { TransactionError, transactionsOf, type Scope } from "./transaction.ts";
+import { TransactionError, transactionsOf, type Scope, type Transactions } from "./transaction.ts";
 import { GuardError } from "./unit.ts";
 import { kyselySession, type DynDb, type Row, type Session } from "./session.ts";
 
@@ -199,16 +199,20 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
     );
   };
 
-  const { store } = bind(kyselySession(db), single, (names) => async (block) => {
+  const begin = async (names: string[], block: (tx: any) => any) => {
     if (!transactions) {
       throw new TransactionError(
         "transactions are not supported on this adapter: nothing ran. " +
           "Make the writes one by one and undo the earlier ones yourself if a later one fails",
       );
     }
-    transactions.refuseInside?.();
     return transactions.run((session, scope) => block(bindTx(session, scope).store.only(...names)));
-  });
+  };
+  const { store } = bind(
+    kyselySession(db),
+    single,
+    (names) => (block) => transactions?.refuseInside?.() ?? begin(names, block),
+  );
   // Checked here as well as in `defineConfig`, so the single-object config
   // fails at startup too, not later inside a hook.
   for (const [name, entity] of Object.entries(cfg.entities)) {
@@ -241,14 +245,13 @@ function tracked(name: string, api: EntityStore<Row>, scope: Scope): EntityStore
   };
 }
 
-/** An outer entity store that throws when used from inside a transaction block. */
-function outer(api: EntityStore<Row>, refuseInside: () => void): EntityStore<Row> {
+/** An outer entity store that refuses to be used from inside a transaction block. */
+function outer(api: EntityStore<Row>, refuseInside: NonNullable<Transactions["refuseInside"]>): EntityStore<Row> {
+  // Not `async`: that would wrap the refusal in a promise nothing handles.
   const refusing =
     <A extends unknown[], T>(call: (...args: A) => Promise<T>) =>
-    async (...args: A): Promise<T> => {
-      refuseInside();
-      return call(...args);
-    };
+    (...args: A): Promise<T> =>
+      refuseInside() ?? call(...args);
   return {
     create: refusing(api.create),
     get: refusing(api.get),

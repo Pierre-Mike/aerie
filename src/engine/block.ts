@@ -1,6 +1,7 @@
-// Marks the code that runs inside a transaction block of a batch platform, so
-// that a call on the outer store from there throws. (The SQLite adapters do
-// this in their driver: adapters/sqlite-guard.ts.)
+// Marks the code that runs inside a transaction block, so that a call on the
+// outer store from there is refused and the block fails. A batch platform always
+// has it; an interactive one when it sets `isolate`, whose driver guard
+// (adapters/sqlite-guard.ts) covers the queries on the outer `db`.
 //
 // `node:async_hooks` is loaded when the first block runs, and by a computed name:
 // a Cloudflare Worker without `nodejs_compat` or `nodejs_als` has no such module
@@ -8,17 +9,22 @@
 //
 // Example:
 //   const marker = blockMarker(db);
-//   await marker.run(async () => marker.refuseInside()); // throws
+//   await marker.run(async () => void marker.refuseInside()); // rejects
 
 import type { AsyncLocalStorage } from "node:async_hooks";
 import { TransactionError } from "./errors.ts";
 
-type Storage = AsyncLocalStorage<{ open: boolean }>;
+type Flag = { open: boolean; misused?: TransactionError };
+type Storage = AsyncLocalStorage<Flag>;
 
 export type BlockMarker = {
   run: <T>(block: () => Promise<T>) => Promise<T>;
-  /** Throws when called from inside a block that is still running. */
-  refuseInside: () => void;
+  /**
+   * Inside a running block: a rejected promise to hand to the caller, and the
+   * block then fails too, so a call nobody awaits is not lost. It counts as
+   * handled, so it cannot stop the process. Otherwise `undefined`.
+   */
+  refuseInside: () => Promise<never> | undefined;
 };
 
 /** One per database, so every store on it sees the same blocks. */
@@ -49,19 +55,26 @@ function createMarker(): BlockMarker {
     async run(block) {
       storage = await (loading ??= loadStorage());
       if (!storage) return block();
-      const flag = { open: true };
+      const flag: Flag = { open: true };
       try {
-        return await storage.run(flag, block);
+        const value = await storage.run(flag, block);
+        if (flag.misused) throw flag.misused;
+        return value;
       } finally {
         // Work the block left behind may use the store once it has ended.
         flag.open = false;
       }
     },
     refuseInside() {
-      if (!storage?.getStore()?.open) return;
-      throw new TransactionError(
+      const flag = storage?.getStore();
+      if (!flag?.open) return undefined;
+      const error = new TransactionError(
         "call on the outer store inside a transaction: use `tx` (in a hook, `ctx.store`)",
       );
+      flag.misused ??= error;
+      const refused = Promise.reject(error);
+      refused.catch(() => {});
+      return refused;
     },
   };
 }

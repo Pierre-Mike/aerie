@@ -432,7 +432,7 @@ if (res.ok) res.value;                               // the line; both rows are 
 | carries on after a `create`, `update` or `delete` came back failed | roll back | rejects with `TransactionError`; its `cause` is the write's error |
 
 - A transaction commits only if every write in it succeeded. Return a failed `Result` to hand it to the caller; if you ignore it, nothing is saved and `transaction` rejects. There is no way to try a write and keep going, so check first with `get` or `list` (a failed read is fine).
-- Inside the block use `tx`, and inside a hook `ctx.store` or `ctx.platform.db`. On SQLite the outer `store` and `platform.db` throw `TransactionError` there, even in a call you do not await (which then shows up as an unhandled rejection). D1 catches less, see below.
+- Inside the block use `tx`, and inside a hook `ctx.store` or `ctx.platform.db`. A call on the outer `store` there is refused with `TransactionError` and the whole transaction rejects with it, whether the call was awaited, caught or neither. On SQLite a query on `platform.db` there throws `TransactionError` too; one you do not await still shows up as an unhandled rejection, which can stop a Node process. D1 catches less, see below.
 - `await` every call. A block that returns while one is still running is rolled back and rejects, and `tx` throws once the block has ended.
 - Transactions do not nest, and no entity can be named `transaction`. A scoped store (`store.only(...)`) gives a `tx` with the same scope.
 

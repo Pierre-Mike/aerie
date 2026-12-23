@@ -32,7 +32,11 @@ export interface Platform<DB = unknown> {
    * the first 25 writes of a transaction; later ones are checked at the commit.
    */
   probe?: boolean;
-  /** "interactive" only: runs a block so that a query on `db` from inside it throws, not hangs. */
+  /**
+   * "interactive" only: runs a block so that a query on `db` from inside it
+   * throws, not hangs. With it set, a call on the outer store from inside a block
+   * fails the block too.
+   */
   isolate?: <T>(block: () => Promise<T>) => Promise<T>;
   // Future: queue, cache.
 }
