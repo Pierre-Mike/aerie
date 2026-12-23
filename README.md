@@ -445,7 +445,7 @@ Each single `create`, `update` and `delete` is a transaction of its own, hooks i
 | `cloudflare` (D1) | `"batch"` | writes wait, then go as one D1 batch. Nobody waits; a row changed meanwhile is a `conflict` | atomic, the same way |
 | your own `Platform` that says nothing | `"none"` | rejects with `TransactionError` before the block runs | not atomic: a throwing `afterCreate` leaves the row |
 
-A `Platform` you write yourself with one shared connection also needs `isolate` (see `src/adapters/sqlite-guard.ts`), or a query on the outer `db` inside a block hangs.
+A `Platform` you write yourself with one shared connection also needs `isolate(block)`: it runs the block and makes a query on the outer `db` from inside it throw, or that query hangs. The two SQLite adapters do this already; no helper for your own is exported.
 
 ### Transactions on D1
 
