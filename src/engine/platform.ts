@@ -35,8 +35,8 @@ export interface Platform<DB = unknown> {
   probe?: boolean | undefined;
   /**
    * "batch" only: how many writes of one transaction are tried early, default
-   * 25. Each try resends the writes before it, so the statements sent grow with
-   * the square of this.
+   * 25, also for NaN or a negative number. Each try resends the writes before
+   * it, so the statements sent grow with the square of this.
    */
   probeLimit?: number | undefined;
   /**

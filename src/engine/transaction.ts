@@ -147,11 +147,13 @@ function batched(
   refusalOf: (error: unknown) => Refusal | null,
 ): Transactions {
   const marker = blockMarker(db);
+  // NaN or a negative number is no count of writes: the default applies.
+  const limit = probeLimit !== undefined && probeLimit >= 0 ? probeLimit : undefined;
   return {
     refuseInside: marker.refuseInside,
     run: <T>(work: Work<T>, refused?: (refusal: Refusal) => T) =>
       unwrapRollback<T>(async () => {
-        const unit = new Unit(db, batch, probe, probeLimit);
+        const unit = new Unit(db, batch, probe, limit);
         const value = await judged((scope) => work(unit, scope), marker.run, () => unit.end());
         try {
           await unit.commit();

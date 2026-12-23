@@ -637,6 +637,19 @@ describe("isolation: how many writes are probed", () => {
     expect(await batchesFor(undefined, 27)).toBe(26);
     if (!onD1) expect(await batchesFor(40, 42)).toBe(41);
   });
+
+  it("NaN or a negative `probeLimit` means the default, not zero", async () => {
+    const batchesFor = async (probeLimit: number) => {
+      const { platform, batches } = setup();
+      const store = createStore<DB>(config(), { ...platform, probeLimit });
+      await store.transaction(async (tx: TxStore<DB>) => {
+        for (let i = 0; i < 27; i++) await tx.things.create({ name: `t${i}` }, system);
+      });
+      return batches.length; // 25 probes, and the commit
+    };
+    expect(await batchesFor(Number.NaN)).toBe(26);
+    expect(await batchesFor(-1)).toBe(26);
+  });
 });
 
 describe("isolation: what the probe costs", () => {
