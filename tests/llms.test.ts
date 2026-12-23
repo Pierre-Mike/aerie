@@ -3,8 +3,8 @@
 
 import { describe, it, expect, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import ts from "typescript";
 
 const root = join(__dirname, "..");
@@ -104,7 +104,10 @@ describe("llms.txt examples", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   const files = examples();
-  for (const [name, source] of files) writeFileSync(join(dir, name), source);
+  for (const [name, source] of files) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), source);
+  }
 
   // The compiler options llms.txt tells a reader to use, plus `aerie` -> src/.
   const config = JSON.parse(/^```json\n(.*?)^```$/ms.exec(doc)![1]!);
@@ -120,6 +123,17 @@ describe("llms.txt examples", () => {
     const run = spawnSync("bun", args, { cwd: dir, encoding: "utf8" });
     return { status: run.status, output: `${run.stdout}${run.stderr}${run.error ?? ""}` };
   };
+
+  const manifests = [...files.keys()].filter((name) => /^slices\/\w+\/manifest\.ts$/.test(name));
+
+  it("declare every entity in a manifest, with its table", () => {
+    expect(manifests.length).toBeGreaterThan(0);
+    for (const [name, source] of files) {
+      const declares = /defineEntity\(|sqliteTable\(/.test(source);
+      expect(declares, name).toBe(manifests.includes(name));
+      if (declares) expect(source, name).toMatch(/sqliteTable\([\s\S]*defineEntity\([\s\S]*fieldsFrom\(/);
+    }
+  });
 
   it("type-check", () => {
     const run = spawnSync(
@@ -137,6 +151,35 @@ describe("llms.txt examples", () => {
     const { status, output } = bun("test", ...tests.map((name) => join(dir, name)));
     expect(status, output).toBe(0);
   }, 30_000);
+
+  // The command llms.txt gives writes the migration, and server.ts applies it.
+  // The tables a reader gets this way must work, not only the ones testStore makes.
+  it("run: drizzle-kit writes a migration and the server's store works on it", () => {
+    const command = /`bunx --bun drizzle-kit (generate [^`]+)`/.exec(doc)![1]!;
+    const args = command.split(" ").map((arg) => arg.replaceAll('"', ""));
+    const kit = bun("--bun", join(root, "node_modules/drizzle-kit/bin.cjs"), ...args);
+    expect(kit.status, kit.output).toBe(0);
+    const sql = readdirSync(join(dir, "drizzle")).filter((name) => name.endsWith(".sql"));
+    expect(sql, kit.output).toHaveLength(1);
+
+    writeFileSync(
+      join(dir, "migrated.ts"),
+      `import { store } from "./server.ts";
+const user = await store.users.create({ name: "ann" }, { auth: "system" });
+if (!user.ok) throw new Error(user.error.message);
+const auth = { userId: user.value.id, raw: {} };
+const row = { item: "tea", quantity: 1, buyerId: auth.userId, paid: false, dueAt: null, receipt: null };
+const made = await store.orders.create(row, { auth });
+if (!made.ok) throw new Error(made.error.message);
+const page = await store.orders.list({ auth });
+if (!page.ok || page.value.rows[0]?.id !== made.value.id) throw new Error("the row is not listed");
+const again = await store.users.create({ name: "ann" }, { auth: "system" });
+if (again.ok || again.error.kind !== "conflict") throw new Error("a repeated name was accepted");
+`,
+    );
+    const { status, output } = bun("migrated.ts");
+    expect(status, output).toBe(0);
+  }, 60_000);
 
   it("run: the server file opens its store", () => {
     const { status, output } = bun("server.ts");

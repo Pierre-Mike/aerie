@@ -708,7 +708,7 @@ The probe costs one round trip per write (none for a single write with no after 
 
 Without the limit of 25, the probe would send 1,426 statements for 50 writes and 20,701 for 200. Each row read adds one statement to every batch (more for a table of over 40 columns).
 
-**Not yet verified on production D1.** A guard is told apart by SQLite's error text, `bad JSON path: '...'`, which quotes the guard's name. This is tested on local D1 (miniflare and workerd), not on Cloudflare's. If production worded it without the name, batches would still abort and nothing partial would be written, but a failed guard would reject with a `TransactionError` that says its error was not recognised, in place of `conflict`, and with the probe on every probed write would reject the same way. The pull request that added this has a small Worker to check it once on your account. D1's limits on statements per batch and queries per request are not checked either; each guard and each write is one statement.
+**Checked once on production D1**, on 2026-12-23, at commit `c378cc3`. A guard is told apart by SQLite's error text, `bad JSON path: '...'`, which quotes the guard's name. On a real D1 database that text matched, and these passed: commit, rollback on a failed write and on a throw, `conflict`, `relation-not-found`, two interleaved transactions with exactly one committing, a target deleted mid-transaction, an after-hook throw, and the probe turned off. That run did not cover HTTP routes, concurrency across requests, wide rows and blobs, or anything merged after it (the include query, `pragma_index_list` for unique fields, the D1 binding identity check). If production worded the error without the name, batches would still abort and nothing partial would be written, but a failed guard would reject with a `TransactionError` that says its error was not recognised, in place of `conflict`, and with the probe on every probed write would reject the same way. The pull request that added this has a small Worker to check it once on your account. D1's limits on statements per batch and queries per request are not checked; each guard and each write is one statement.
 
 ## Check a token
 
@@ -775,8 +775,8 @@ export const cfg = {
 ```
 
 ```bash
-bunx drizzle-kit generate    # emits SQL migration
-bunx drizzle-kit push        # applies to D1 / SQLite / Postgres
+bunx --bun drizzle-kit generate    # emits SQL migration
+bunx --bun drizzle-kit push        # applies to D1 / SQLite / Postgres
 ```
 
 Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relations, the typed client. Same approach works against any Drizzle-supported DB. End-to-end runnable example in [`samples/posts/`](./samples/posts/); a Cloudflare Workers app is in [`samples/worker/`](./samples/worker/).
@@ -785,7 +785,7 @@ For an app split into features, we keep each table beside its entity in one mani
 
 ## Status
 
-697 tests pass on Node and 575 on Bun. On a local D1 and R2, 490 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
+699 tests pass on Node and 575 on Bun. On a local D1 and R2, 490 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL

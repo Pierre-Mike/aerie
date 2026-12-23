@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Docs
+
+- `llms.txt` teaches one manifest per feature (Drizzle table, then `fieldsFrom`) as the way to declare an entity, and its test writes the migration with `drizzle-kit` and runs the store on it.
+
 ### Security
 
 - `fsStorage` joined keys to its folder with no check, so a key holding `..` could read, write or delete files outside it. Every adapter now refuses such keys, and the disk adapter names files by a hash of the key and does not follow symlinks in its folder.
@@ -29,7 +33,7 @@
 - Every write is validated, with per-field errors, defaults and timestamps. Unique and not-null failures come back as `conflict` and `invalid`.
 - `list` takes `where`, `orderBy`, `limit` and `cursor`, on the store, the routes and the typed client.
 - `store.transaction(async (tx) => ...)` on the SQLite adapters and on D1: every write in the block lands or none does. Each single `create`, `update` and `delete` is atomic with its hooks.
-- On D1 a transaction is one atomic batch: writes are queued, and guards abort the batch if a row that was read has changed (`conflict`) or a relation target is gone. `Platform.transactions` can be `"batch"`, with `Platform.batch` and `Platform.probe`; `cloudflarePlatform(d1, r2, { probe: false })` skips the trial batch per write, which only the first 25 writes of a block get. Inside a transaction on D1, `list` and `include` reject on a table with a write waiting, and `ctx.platform.db` is read-only. See "Transactions on D1" in the README. The guards rely on SQLite's `bad JSON path` error text, verified on local D1 only.
+- On D1 a transaction is one atomic batch: writes are queued, and guards abort the batch if a row that was read has changed (`conflict`) or a relation target is gone. `Platform.transactions` can be `"batch"`, with `Platform.batch` and `Platform.probe`; `cloudflarePlatform(d1, r2, { probe: false })` skips the trial batch per write, which only the first 25 writes of a block get. Inside a transaction on D1, `list` and `include` reject on a table with a write waiting, and `ctx.platform.db` is read-only. See "Transactions on D1" in the README. The guards rely on SQLite's `bad JSON path` error text, which matched in one run on production D1 (2026-12-23, commit `c378cc3`). That run also passed commit, rollback on a failed write and on a throw, `conflict`, `relation-not-found`, two interleaved transactions with exactly one committing, a target deleted mid-transaction, an after-hook throw and the probe turned off. It did not cover HTTP routes, concurrency across requests, wide rows and blobs, or anything merged after it (the include query, `pragma_index_list` for unique fields, the D1 binding identity check).
 - A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
 - CI: type check, tests on Node, on Bun and on a local Cloudflare D1, and a check that installs the packed tarball.
 - `Platform.probeLimit` and `cloudflarePlatform(d1, r2, { probeLimit })` set how many writes of a block get the early check (default 25).
