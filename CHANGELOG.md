@@ -30,6 +30,8 @@
 
 ### Changed
 
+- A write does less work: what an entity store needs from the config alone is worked out once, when the store is created.
+
 - On D1 (`cloudflarePlatform`), single writes used to run statement by statement with no transaction. They are now one atomic batch with their hooks, as on SQLite, which changes what existing D1 code sees:
   - Returned where it used to succeed: `update` and `delete` return `conflict` (HTTP 409) when the row was changed or deleted by another request between the read and the commit, and `create` or `update` return `relation-not-found` when a `belongsTo` target was deleted meanwhile. Nothing is retried.
   - Thrown as `TransactionError` in a hook that used to run: a write through `ctx.platform.db` (any query that is not a select); `list`, or `include` of a table, after the write or an earlier hook wrote to that table (an `afterCreate` listing its own entity); a call on the outer `store` (noticed only with the `nodejs_compat` or `nodejs_als` flag); `ctx.store` or `ctx.platform.db` kept and used after the write returned; and a failed `ctx.store` write that the hook ignores.

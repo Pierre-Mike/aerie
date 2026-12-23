@@ -150,6 +150,8 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // validation handles shape. Callers keep strict types through `Store<DB>`.
   const db = platform.db as unknown as DynDb;
   const codecs = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, boolCodec(e)]));
+  // What depends on the config alone is worked out here, once, not per transaction.
+  const shapes = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, shapeOf(e)]));
   const transactions = transactionsOf(platform, (error) => {
     const table = failedTable(error) ?? "";
     return refusalOf(error, Object.hasOwn(cfg.entities, table) ? cfg.entities[table] : undefined);
@@ -165,7 +167,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
       if (name === "only" || name === "transaction") {
         throw new Error(`'${name}' is a store method and cannot name an entity`);
       }
-      const built = entityStore(name, entity, cfg.entities, session, store, codecs, (write) =>
+      const built = entityStore(name, entity, shapes.get(name)!, cfg.entities, session, store, codecs, (write) =>
         atomic(name, writes, write),
       );
       writes[name] = built.writes;
@@ -319,9 +321,18 @@ function boolCodec(entity: EntityDef): Codec {
   };
 }
 
+/** The columns of an entity, and a row with each of them null. */
+function shapeOf(entity: EntityDef) {
+  const columns = columnsOf(entity);
+  /** Every column the config knows, so a row not yet in the database has no gaps. */
+  const blank: Row = Object.fromEntries([...columns.keys()].map((column) => [column, null]));
+  return { columns, blank };
+}
+
 function entityStore(
   name: string,
   entity: EntityDef,
+  { columns, blank }: ReturnType<typeof shapeOf>,
   entities: Cfg["entities"],
   session: Session,
   store: AnyStore,
@@ -331,9 +342,6 @@ function entityStore(
   const relations = entity.relations ?? {};
   const hooks = entity.hooks ?? {};
   const { encode } = codecs.get(name)!;
-  const columns = columnsOf(entity);
-  /** Every column the config knows, so a row not yet in the database has no gaps. */
-  const blank: Row = Object.fromEntries([...columns.keys()].map((column) => [column, null]));
   // Rows of a table that is not an entity come back as the driver gives them.
   const decode = (table: string, row: Row): Row => codecs.get(table)?.decode(row) ?? row;
 
