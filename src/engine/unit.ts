@@ -286,7 +286,10 @@ export class Unit implements Session {
       then 1 else ${raise(tag)} end as ok`.compile(this.base);
   }
 
-  /** "The row is still exactly what I read." `is` also matches NULL with NULL. */
+  /**
+   * "The row is still exactly what I read." `is` also matches NULL with NULL, and
+   * `collate binary` keeps a NOCASE or RTRIM column from calling a change equal.
+   */
   private guardSnapshot(table: string, row: Row): void {
     const columns = Object.keys(row).filter((column) => column !== "id");
     const lossy = columns.filter((column) => inexact(row[column]));
@@ -298,7 +301,7 @@ export class Unit implements Session {
     for (let from = 0; from === 0 || from < columns.length; from += GUARD_COLUMNS) {
       const same = columns
         .slice(from, from + GUARD_COLUMNS)
-        .map((c) => sql`${sql.ref(c)} is ${comparable(table, c, row[c])}`);
+        .map((c) => sql`${sql.ref(c)} is ${comparable(table, c, row[c])} collate binary`);
       const conditions = [sql`${sql.ref("id")} = ${row.id}`, ...same];
       this.snapshots.push(this.guard(table, conditions, { kind: "conflict", message }));
     }

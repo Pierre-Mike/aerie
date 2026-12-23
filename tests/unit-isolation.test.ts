@@ -46,7 +46,7 @@ function setup(opts: { hooks?: Hooks<any>; probe?: boolean; rename?: (message: s
     CREATE TABLE children (id TEXT PRIMARY KEY, name TEXT NOT NULL,
       parentId TEXT NOT NULL REFERENCES parents(id) ON DELETE CASCADE);
     CREATE TABLE things (id TEXT PRIMARY KEY, name TEXT NOT NULL,
-      i INTEGER, f REAL, t TEXT, b BLOB, x);
+      i INTEGER, f REAL, t TEXT, b BLOB, x, c TEXT COLLATE NOCASE, r TEXT COLLATE RTRIM);
   `);
   const inner = inMode(platform, "batch");
   const batches: Sent[] = [];
@@ -423,6 +423,9 @@ describe("isolation: a guard compares every column", () => {
     ["b", "x'00ff10'", "NULL"],
     ["b", "x''", "x'00'"],
     ["name", "'n'", "'m'"],
+    // Columns that compare loosely: a change their collation calls equal is still a change.
+    ["c", "'abc'", "'ABC'"],
+    ["r", "'abc'", "'abc '"],
   ];
 
   it("a row that did not change never conflicts, whatever its values", async () => {

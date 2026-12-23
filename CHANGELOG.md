@@ -26,6 +26,7 @@
 - A negative number in a rule (`row.n > -1`) refused every row. A minus on a number literal now works, in memory and in SQL.
 - A call on the outer store inside a transaction or hook that nobody awaited was an unhandled rejection, which can stop a Node process. The transaction now rejects with `TransactionError`, also when the code catches that call's error.
 - On D1, a raw query such as `select 1; delete from ...` on a hook's `ctx.platform.db` passed the read-only check and ran the second statement. Only one `SELECT` or `WITH ... SELECT` goes through now.
+- On D1, a change that a column's collation calls equal (only the case in a `COLLATE NOCASE` column, only trailing spaces in `RTRIM`) went unnoticed, and the row was written anyway. It is a `conflict` now.
 - `defineRoute` with `uses: []` typed `ctx.store` as the whole store while it held nothing. The type now holds nothing too.
 - `where[f][null]=false` over HTTP answered "expected string, got object". It now means "is set", and `list` takes `where: { f: { null: false } }` on the store and the typed client.
 
