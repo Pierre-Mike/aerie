@@ -6,8 +6,8 @@
 ## Install
 Not on a registry: `bun add github:Pierre-Mike/aerie#<tag-or-commit>` (or a packed tarball), then
 `bun add -d typescript @types/bun`; check with `bun test` and `bunx tsc --noEmit`. On Node: `npm install` the same URL,
-plus `better-sqlite3` and `@types/better-sqlite3`. `tsconfig.json` (the one `bun init` writes also works; the four
-aerie needs are below with `strict`, and `exactOptionalPropertyTypes` may be on or off):
+plus `better-sqlite3` and `@types/better-sqlite3`. `tsconfig.json` (the one `bun init` writes also works; `strict`,
+`moduleResolution`, `allowImportingTsExtensions` and `noEmit` are needed, `exactOptionalPropertyTypes` may be on or off):
 ```json
 { "compilerOptions": { "target": "ESNext", "module": "Preserve", "moduleResolution": "Bundler", "strict": true,
     "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true, "types": ["bun"] } }
