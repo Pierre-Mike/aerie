@@ -11,6 +11,7 @@
 ### Added
 
 - `aerie/storage`: one storage contract (`put`, `get`, `head`, `list`, `delete`, `signUpload`, `signDownload`, `scope`) with adapters for memory, disk (`aerie/storage/fs`) and R2 (`aerie/storage/r2`), and `storageHandler` to serve the signed URLs of memory and disk. It does not import the database side. The same test suite runs on all three.
+- Storage takes large files in parts: `startUpload`, `signPart`, `finishUpload` and `cancelUpload`, with the same behaviour on memory, disk and R2. Each part goes to its own signed URL and can be sent again alone, and the file appears only at the finish. `storageHandler` serves the part URLs of memory and disk. On R2 the upload is made through the binding and the parts go to presigned `UploadPart` URLs: tested in miniflare and by the structure of the URL, not yet on real R2. With `maxBytes`, one upload never holds more than that on memory and disk, and on R2 a finish over the limit is refused before the parts are joined when the signing values are set, so the file that was there stays. See "Large files in parts" in the README.
 - `aerie/db`, a second name for the package root.
 - Hooks get the storage as `ctx.platform.storage`, as routes do.
 - `cloudflarePlatform(d1, r2, { signing })` takes the R2 S3 credentials for signed URLs. The R2 signing is checked against AWS's published examples, not yet against real R2.

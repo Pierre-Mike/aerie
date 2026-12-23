@@ -31,6 +31,9 @@ type Claims = {
   size: number | null;
   maxBytes: number | null;
   downloadName: string | null;
+  /** Both set on a URL for one part of an upload, and on no other. */
+  uploadId: string | null;
+  part: number | null;
 };
 
 export type LocalSigner = Signer & {
@@ -55,7 +58,18 @@ export function localSigner({ baseUrl, secret, now = Date.now }: LocalSigningOpt
   async function sign(c: Claims): Promise<string> {
     imported ??= crypto.subtle.importKey("raw", utf8.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
     // JSON, so no value can run into the next one.
-    const message = JSON.stringify([base, c.method, c.key, c.expires, c.contentType, c.size, c.maxBytes, c.downloadName]);
+    const message = JSON.stringify([
+      base,
+      c.method,
+      c.key,
+      c.expires,
+      c.contentType,
+      c.size,
+      c.maxBytes,
+      c.downloadName,
+      c.uploadId,
+      c.part,
+    ]);
     const mac = await crypto.subtle.sign("HMAC", (await imported) as CryptoKey, utf8.encode(message));
     return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
   }
@@ -73,6 +87,8 @@ export function localSigner({ baseUrl, secret, now = Date.now }: LocalSigningOpt
     if (claims.size !== null) query.set("size", String(claims.size));
     if (claims.maxBytes !== null) query.set("max", String(claims.maxBytes));
     if (claims.downloadName !== null) query.set("name", claims.downloadName);
+    if (claims.uploadId !== null) query.set("upload", claims.uploadId);
+    if (claims.part !== null) query.set("part", String(claims.part));
     query.set("sig", await sign(claims));
     const path = claims.key.split("/").map(encodeURIComponent).join("/");
     return { url: `${base}/${path}?${query}`, expiresAt: new Date(claims.expires * 1000).toISOString() };
@@ -90,6 +106,8 @@ export function localSigner({ baseUrl, secret, now = Date.now }: LocalSigningOpt
         size: size ?? null,
         maxBytes: maxBytes ?? null,
         downloadName: null,
+        uploadId: null,
+        part: null,
       });
       const headers: Record<string, string> = contentType === undefined ? {} : { "content-type": contentType };
       return { ...link, method: "PUT", headers };
@@ -103,7 +121,23 @@ export function localSigner({ baseUrl, secret, now = Date.now }: LocalSigningOpt
         size: null,
         maxBytes: null,
         downloadName: downloadName ?? null,
+        uploadId: null,
+        part: null,
       }),
+    async part(key, { uploadId, part, expiresIn, size, maxBytes }) {
+      const link = await signed({
+        method: "PUT",
+        key,
+        expires: expiry(expiresIn),
+        contentType: null,
+        size: size ?? null,
+        maxBytes,
+        downloadName: null,
+        uploadId,
+        part,
+      });
+      return { ...link, method: "PUT", headers: {} };
+    },
     async verify(request) {
       const url = new URL(request.url);
       const method = url.searchParams.get("method");
@@ -128,8 +162,11 @@ export function localSigner({ baseUrl, secret, now = Date.now }: LocalSigningOpt
         size: number("size"),
         maxBytes: number("max"),
         downloadName: url.searchParams.get("name"),
+        uploadId: url.searchParams.get("upload"),
+        part: number("part"),
       };
-      if ([claims.expires, claims.size, claims.maxBytes].some(Number.isNaN)) return null;
+      if ([claims.expires, claims.size, claims.maxBytes, claims.part].some(Number.isNaN)) return null;
+      if ((claims.uploadId === null) !== (claims.part === null)) return null;
       if (!same(await sign(claims), url.searchParams.get("sig") ?? "")) return null;
       if (now() >= claims.expires * 1000) return null;
       if (claims.contentType !== null && request.headers.get("content-type") !== claims.contentType) return null;
@@ -152,7 +189,7 @@ const refuse = (status: number, error: string) =>
 
 /**
  * Serves the signed URLs of a `memoryStorage` or `fsStorage`: `PUT` stores the
- * body, `GET` streams the file. The signature is the only credential, so it
+ * body, or one part of an upload, and `GET` streams the file. The signature is the only credential, so it
  * needs no auth in front. Throws for a storage whose URLs it cannot check (R2
  * serves its own, and `fsStorage` needs `baseUrl` and `secret`).
  */
@@ -162,10 +199,10 @@ export function storageHandler(storage: Storage): (request: Request) => Promise<
   if (!internals || !signer || !("verify" in signer)) {
     throw new Error("storageHandler needs a memoryStorage, or an fsStorage with a baseUrl and a secret");
   }
-  const { root } = internals;
+  const { root, putPart } = internals;
   const local = signer;
 
-  async function upload(request: Request, { key, size, maxBytes }: Claims): Promise<Response> {
+  async function upload(request: Request, { key, size, maxBytes, uploadId, part }: Claims): Promise<Response> {
     const max = Math.min(size ?? Infinity, maxBytes ?? Infinity);
     const declared = request.headers.get("content-length");
     if (declared !== null && Number(declared) > max) return refuse(413, "too-large");
@@ -187,11 +224,17 @@ export function storageHandler(storage: Storage): (request: Request) => Promise<
         }),
       );
     }
-    const res = await root.put(key, body, { contentType: request.headers.get("content-type") || undefined });
+    // A part is kept aside under its upload. Anything else is the file itself.
+    const res =
+      uploadId !== null && part !== null
+        ? await putPart(key, uploadId, part, body)
+        : await root.put(key, body, { contentType: request.headers.get("content-type") || undefined });
     if (limit.state.exceeded) return refuse(413, "too-large");
     if (short) return refuse(400, "size-mismatch");
     if (!res.ok) return refuse(STATUS[res.error.kind], res.error.kind);
-    return new Response(null, { status: 200 });
+    // The client gives a part's ETag back to `finishUpload` as its tag.
+    const headers = typeof res.value === "string" ? { etag: `"${res.value}"` } : undefined;
+    return new Response(null, { status: 200, ...(headers && { headers }) });
   }
 
   async function download({ key, downloadName }: Claims): Promise<Response> {
