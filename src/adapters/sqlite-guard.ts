@@ -6,6 +6,8 @@
 //   const { dialect, isolate } = guardedSqlite({ database });
 //   const platform = { db: new Kysely({ dialect }), transactions: "interactive", isolate };
 
+// Node and Bun only. Needs @types/node installed (@types/bun brings it).
+/// <reference types="node" />
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SqliteDialect, type Driver, type SqliteDialectConfig } from "kysely";
 import { TransactionError } from "../engine/errors.ts";

@@ -134,7 +134,7 @@ describe("list: where", () => {
       matching((r) => r.n !== null && r.n > 0 && r.n <= 5 && r.owner === "alice"),
     );
     expect(await find({ n: { gte: 5, lt: 100 } })).toEqual(matching((r) => r.n === 5));
-    expect(await find({ name: undefined, n: { gt: undefined } })).toEqual(ids(ROWS));
+    expect(await find({ name: undefined as never, n: { gt: undefined as never } })).toEqual(ids(ROWS));
   });
 
   it("takes an `in` list longer than D1's 100 parameters", async () => {
@@ -511,7 +511,7 @@ describe("list over HTTP", () => {
       { auth: null, where: { n: { gt: 0, lte: 100 }, done: false }, orderBy: "-name", limit: 3 },
       { auth: null, where: { owner: null, id: { in: ["i00", "i01", "i07"] } } },
       { auth: null, where: { id: { in: [] } } },
-      { auth: null, where: { name: "o'brien; --", n: undefined } },
+      { auth: null, where: { name: "o'brien; --", n: undefined as never } },
     ];
     for (const { auth, ...query } of queries) {
       expect(await c.items.list(query)).toEqual(must(await store.items.list({ auth, ...query })));

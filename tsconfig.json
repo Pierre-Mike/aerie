@@ -7,13 +7,17 @@
     "types": ["@cloudflare/workers-types"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
+    // Consumers type-check src/ with their own flags, so hold the strict ones here.
+    "exactOptionalPropertyTypes": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noImplicitOverride": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "allowJs": false,
     "noEmit": true,
     "isolatedModules": true,
-    "verbatimModuleSyntax": false,
+    "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true
   },
   "include": ["src/**/*", "tests/**/*", "samples/**/*"]

@@ -167,7 +167,7 @@ describe("store: CRUD with policies", () => {
 describe("store: row rule on read", () => {
   it("list filters to the caller's rows; get forbids the rest", async () => {
     const cfg = buildConfig(SECRET);
-    cfg.entities.posts!.policies.read = { rule: "row.authorId == auth.userId" };
+    cfg.entities["posts"]!.policies.read = { rule: "row.authorId == auth.userId" };
     const store = createStore<DB>(cfg, seededPlatform<DB>());
 
     const mine = must(await store.posts.create({ title: "A", body: "x", authorId: "alice" }, { auth: alice }));
@@ -197,7 +197,7 @@ describe("store: hooks", () => {
           fields: { title: "string", body: "string", authorId: { type: "string", required: false } },
           policies: { create: { roles: ["user"] }, read: "public", update: "public", delete: "public" },
           relations: { author: { kind: "belongsTo", target: "users", fk: "authorId" } },
-          hooks,
+          ...(hooks && { hooks }),
         },
       },
     };
@@ -208,7 +208,7 @@ describe("store: hooks", () => {
     const events: string[] = [];
     const store = withHooks({
       beforeCreate: (row, ctx) => ({ ...row, authorId: ctx.auth?.userId }),
-      afterCreate: (row) => { events.push(`created:${row.id}:${row.authorId}`); },
+      afterCreate: (row) => { events.push(`created:${row["id"]}:${row["authorId"]}`); },
     });
     const post = must(await store.posts.create({ title: "T", body: "B" } as never, { auth: alice }));
     expect(post.authorId).toBe("alice");
@@ -218,8 +218,8 @@ describe("store: hooks", () => {
   it("beforeUpdate can change the patch; afterUpdate sees the new and previous rows", async () => {
     const events: string[] = [];
     const store = withHooks({
-      beforeUpdate: (patch, prev) => ({ ...patch, body: `was ${prev.title}` }),
-      afterUpdate: (row, prev) => { events.push(`${prev.title}->${row.title}`); },
+      beforeUpdate: (patch, prev) => ({ ...patch, body: `was ${prev["title"]}` }),
+      afterUpdate: (row, prev) => { events.push(`${prev["title"]}->${row["title"]}`); },
     });
     const post = must(await store.posts.create({ title: "old", body: "B", authorId: "alice" }, { auth: alice }));
     const updated = must(await store.posts.update(post.id, { title: "new" }, { auth: alice }));
@@ -230,8 +230,8 @@ describe("store: hooks", () => {
   it("beforeDelete and afterDelete fire in order with the row", async () => {
     const events: string[] = [];
     const store = withHooks({
-      beforeDelete: (row) => { events.push(`before:${row.title}`); },
-      afterDelete: (row) => { events.push(`after:${row.title}`); },
+      beforeDelete: (row) => { events.push(`before:${row["title"]}`); },
+      afterDelete: (row) => { events.push(`after:${row["title"]}`); },
     });
     const post = must(await store.posts.create({ title: "doomed", body: "B", authorId: "alice" }, { auth: alice }));
     await store.posts.delete(post.id, { auth: alice });
@@ -251,8 +251,8 @@ describe("store: hooks", () => {
   it("hooks get the store, so they can read other entities without queries", async () => {
     const store = withHooks({
       beforeCreate: async (row, ctx) => {
-        const author = await (ctx.store as Store<DB>).users.get(String(row.authorId), { auth: "system" });
-        return { ...row, title: `${row.title} by ${author.ok ? author.value.name : "?"}` };
+        const author = await (ctx.store as Store<DB>).users.get(String(row["authorId"]), { auth: "system" });
+        return { ...row, title: `${row["title"]} by ${author.ok ? author.value.name : "?"}` };
       },
     });
     const post = must(await store.posts.create({ title: "T", body: "B", authorId: "bob" }, { auth: alice }));

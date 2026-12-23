@@ -8,7 +8,7 @@
 //   if (res.ok) res.value.userId;
 //   else res.error.kind; // "missing" | "malformed" | "expired" | ...
 
-import { jwtVerify, createRemoteJWKSet, errors, type JWTPayload, type JWTVerifyGetKey } from "jose";
+import { jwtVerify, createRemoteJWKSet, errors, type JWTPayload, type JWTVerifyGetKey, type JWTVerifyOptions } from "jose";
 import type { Result } from "./store.ts";
 import type { Auth, Cfg } from "./types.ts";
 
@@ -78,14 +78,14 @@ function buildHsVerifier(jwt: JwtCfg<"secret">) {
     algorithms: [jwt.algorithm ?? "HS256"],
     issuer: jwt.issuer,
     audience: jwt.audience,
-  };
+  } as JWTVerifyOptions;
   return async (token: string): Promise<JWTPayload> =>
     (await jwtVerify(token, key, options)).payload;
 }
 
 function buildJwksVerifier(jwt: JwtCfg<"jwksUrl">, keys?: JWTVerifyGetKey) {
   const jwks = keys ?? createRemoteJWKSet(new URL(jwt.jwksUrl));
-  const options = { issuer: jwt.issuer, audience: jwt.audience };
+  const options = { issuer: jwt.issuer, audience: jwt.audience } as JWTVerifyOptions;
   return async (token: string): Promise<JWTPayload> =>
     (await jwtVerify(token, jwks, options)).payload;
 }

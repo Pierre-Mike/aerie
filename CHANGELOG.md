@@ -20,11 +20,15 @@
 
 ### Fixed
 
+- With no `dist/` (a Bun git install), the sources type-check under `exactOptionalPropertyTypes` and `noPropertyAccessFromIndexSignature`, with a `lib` below ES2022, in a Workers project with no Node types, and with `bun init`'s types when `aerie/client` is imported. CI checks this.
+- `bun run build` no longer needs a POSIX shell.
 - A `{ rule }` policy on `create` was never checked, so any caller, anonymous included, could create rows. The rule is now checked against the row about to be written, and a caller it refuses gets `forbidden` (403).
 - A `{ rule }` policy on `update` was checked against the stored row only, so an owner could hand a row to someone else. It must now also hold for the row after the patch. An update that changes a field the rule reads to a value the rule refuses now fails with `forbidden`; use `"system"` auth for such a change.
 
 ### Changed
 
+- Optional properties of `Platform`, `Storage`, `Auth` and `ListQuery` now accept an explicit `undefined`.
+- A Bun install from `github:` no longer holds the tests, samples, lockfile or test configs.
 - On D1 (`cloudflarePlatform`), single writes used to run statement by statement with no transaction. They are now one atomic batch with their hooks, as on SQLite, which changes what existing D1 code sees:
   - Returned where it used to succeed: `update` and `delete` return `conflict` (HTTP 409) when the row was changed or deleted by another request between the read and the commit, and `create` or `update` return `relation-not-found` when a `belongsTo` target was deleted meanwhile. Nothing is retried.
   - Thrown as `TransactionError` in a hook that used to run: a write through `ctx.platform.db` (any query that is not a select); `list`, or `include` of a table, after the write or an earlier hook wrote to that table (an `afterCreate` listing its own entity); a call on the outer `store` (noticed only with the `nodejs_compat` or `nodejs_als` flag); `ctx.store` or `ctx.platform.db` kept and used after the write returned; and a failed `ctx.store` write that the hook ignores.
