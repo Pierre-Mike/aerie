@@ -18,6 +18,18 @@ describe("expr.compile", () => {
     expect(compile("row.a.b.c == 42")({ row: { a: { b: { c: 42 } } }, auth: {} })).toBe(true);
   });
 
+  it("takes a minus on a number literal", () => {
+    expect(compile("row.n > -1")({ row: { n: 0 }, auth: {} })).toBe(true);
+    expect(compile("row.n > -1")({ row: { n: -1 }, auth: {} })).toBe(false);
+    expect(compile("-2.5 == row.n")({ row: { n: -2.5 }, auth: {} })).toBe(true);
+  });
+
+  it("refuses a minus on anything else", () => {
+    for (const rule of ["-row.n < 0", "-auth.raw.n < 0", "-'1' < 0", "- -1 == 1", "+1 == 1", "~1 == 0"]) {
+      expect(() => compile(rule)({ row: { n: 1 }, auth: { raw: { n: 1 } } }), rule).toThrow(/disallowed/);
+    }
+  });
+
   it("rejects disallowed operators", () => {
     expect(() => compile("row.n + 1")).not.toThrow();
     expect(() => compile("row.n + 1")({ row: { n: 1 }, auth: {} })).toThrow(/disallowed/);

@@ -137,6 +137,19 @@ describe("list: where", () => {
     expect(await find({ name: undefined as never, n: { gt: undefined as never } })).toEqual(ids(ROWS));
   });
 
+  it("`{ null: false }` finds set values, and `{ null: true }` unset ones", async () => {
+    const store = await open();
+    const find = async (where: ListOpts["where"]) => every(store, { auth: null, where, limit: 7 });
+
+    expect(await find({ owner: { null: false } })).toEqual(matching((r) => r.owner !== null));
+    expect(await find({ owner: { null: true } })).toEqual(matching((r) => r.owner === null));
+    expect(await find({ owner: { null: false, in: ["bob"] } })).toEqual(matching((r) => r.owner === "bob"));
+    expect(await find({ done: { null: false } })).toEqual(matching((r) => r.done !== null));
+    for (const where of [{ owner: { null: "false" } }, { name: { null: true } }]) {
+      expect(problem(await store.items.list({ auth: null, where: where as never }))?.[0]).toBe("invalid");
+    }
+  });
+
   it("takes an `in` list longer than D1's 100 parameters", async () => {
     const store = await open();
     const wanted = [...Array.from({ length: 500 }, (_, i) => `x${i}`), "i03"];
@@ -466,6 +479,10 @@ describe("list over HTTP", () => {
     expect(some.body.nextCursor).toBeNull();
     expect((await get("?where[id][none]=true")).body.rows).toEqual([]);
     expect(ids((await get("?where[owner][null]=true")).body.rows)).toEqual(matching((r) => r.owner === null));
+    const set = await get("?where[owner][null]=false&limit=200");
+    expect(ids(set.body.rows)).toEqual(matching((r) => r.owner !== null));
+    const bad = await get("?where[owner][null]=no");
+    expect([bad.status, bad.body.error]).toEqual([400, "field owner expected true or false for 'null'"]);
     // Text stays text, even when it looks like a number.
     expect(ids((await get("?where[name]=5")).body.rows)).toEqual(matching((r) => r.name === "5"));
   });
@@ -511,6 +528,7 @@ describe("list over HTTP", () => {
       { auth: null, where: { n: { gt: 0, lte: 100 }, done: false }, orderBy: "-name", limit: 3 },
       { auth: null, where: { owner: null, id: { in: ["i00", "i01", "i07"] } } },
       { auth: null, where: { id: { in: [] } } },
+      { auth: null, where: { owner: { null: false } } },
       { auth: null, where: { name: "o'brien; --", n: undefined as never } },
     ];
     for (const { auth, ...query } of queries) {

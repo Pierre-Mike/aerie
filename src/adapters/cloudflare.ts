@@ -9,10 +9,11 @@ export function cloudflarePlatform<DB>(
   d1: D1Database,
   r2?: R2Bucket,
   /**
-   * `probe`: see `Platform.probe`. `signing`: the R2 S3 credentials, without
-   * which `storage.signUpload` and `signDownload` fail.
+   * `probe` and `probeLimit`: see `Platform.probe` and `Platform.probeLimit`.
+   * `signing`: the R2 S3 credentials, without which `storage.signUpload` and
+   * `signDownload` fail.
    */
-  opts: { probe?: boolean; signing?: R2SigningOpts } = {},
+  opts: { probe?: boolean; probeLimit?: number; signing?: R2SigningOpts } = {},
 ): Platform<DB> {
   return {
     db: new Kysely<DB>({ dialect: new D1Dialect({ database: d1 }) }),
@@ -22,5 +23,6 @@ export function cloudflarePlatform<DB>(
     transactions: "batch",
     batch: (statements) => d1.batch(statements.map((s) => d1.prepare(s.sql).bind(...s.parameters))),
     probe: opts.probe,
+    probeLimit: opts.probeLimit,
   };
 }

@@ -78,6 +78,21 @@ const place = (store: Store<DB>, sku: string) =>
     return tx.lines.create({ orderId: made.value.id, sku }, mine);
   });
 
+/** The rejections nobody handled while `run` ran, which would stop a Node process. */
+async function unhandledDuring(run: () => Promise<void>): Promise<unknown[]> {
+  const seen: unknown[] = [];
+  const listen = (reason: unknown) => void seen.push(reason);
+  process.on("unhandledRejection", listen);
+  try {
+    await run();
+    // Node reports them after the microtasks of the turn.
+    await new Promise((done) => setTimeout(done, 20));
+  } finally {
+    process.off("unhandledRejection", listen);
+  }
+  return seen;
+}
+
 for (const mode of MODES) {
   const interactive = mode === "interactive";
   const fresh = () => inMode(database(), mode);
@@ -286,6 +301,82 @@ for (const mode of MODES) {
           await expect(res).rejects.toThrow("use `tx`");
         }
         expect(await rows()).toEqual(NONE);
+      });
+
+      it("fails the block, with no unhandled rejection, for an outer store call nobody awaits", { timeout: 2000 }, async () => {
+        const { store, rows } = start();
+        const unhandled = await unhandledDuring(async () => {
+          for (const outside of [
+            () => store.orders.create(order("out"), mine),
+            () => store.orders.list(system),
+            () => store.orders.get("x", system),
+            () => store.orders.update("x", { ref: "y" }, system),
+            () => store.orders.delete("x", system),
+            () => store.only("logs").logs.create({ text: "out" }, system),
+            () => store.transaction(() => 1),
+          ]) {
+            const res = store.transaction(async (tx) => {
+              await tx.orders.create(order(), mine);
+              void outside();
+            });
+            await expect(res).rejects.toThrow(TransactionError);
+            await expect(res).rejects.toThrow("use `tx`");
+          }
+        });
+        expect(unhandled).toEqual([]);
+        expect(await rows()).toEqual(NONE);
+      });
+
+      it("fails the block for an outer store call whose error the code swallows", { timeout: 2000 }, async () => {
+        const { store, rows } = start();
+        const res = store.transaction(async (tx) => {
+          await tx.orders.create(order(), mine);
+          await store.logs.create({ text: "out" }, system).catch(() => {});
+        });
+        await expect(res).rejects.toThrow("use `tx`");
+        expect(await rows()).toEqual(NONE);
+      });
+
+      it("fails a single write whose hook does not await an outer store call", { timeout: 2000 }, async () => {
+        const platform = fresh();
+        const store: Store<DB> = createStore<DB>(
+          config({ beforeCreate: (row) => (void store.logs.create({ text: "outer" }, system), row) }),
+          platform,
+        );
+        const unhandled = await unhandledDuring(async () => {
+          await expect(store.orders.create(order(), mine)).rejects.toThrow("use `tx`");
+        });
+        expect(unhandled).toEqual([]);
+        expect(await platform.db.selectFrom("logs").selectAll().execute()).toEqual([]);
+        expect(await platform.db.selectFrom("orders").selectAll().execute()).toEqual([]);
+      });
+
+      it("takes a block of one database for that database only", { timeout: 2000 }, async () => {
+        const [a, b] = [start(), start()];
+        // The store of another database is not the outer store of this block.
+        const inner = await a.store.transaction(async (tx) => {
+          await tx.logs.create({ text: "a" }, system);
+          expect(await b.store.logs.create({ text: "b" }, system)).toMatchObject({ ok: true });
+          expect(await b.store.logs.list(system)).toMatchObject({ ok: true });
+          return b.store.transaction(async (other) => {
+            await other.logs.create({ text: "b, in a block" }, system);
+            await tx.logs.create({ text: "a, inside b's block" }, system);
+            return "both";
+          });
+        });
+        expect(inner).toBe("both");
+        expect([(await a.rows()).logs, (await b.rows()).logs]).toEqual([2, 2]);
+
+        // This block's own outer store is still refused through the other block.
+        const res = a.store.transaction(async (tx) => {
+          await tx.logs.create({ text: "lost" }, system);
+          await b.store.transaction(async (other) => {
+            await other.logs.create({ text: "b, kept" }, system);
+            await a.store.logs.list(system).catch(() => {});
+          });
+        });
+        await expect(res).rejects.toThrow("use `tx`");
+        expect([(await a.rows()).logs, (await b.rows()).logs]).toEqual([2, 3]);
       });
 
       inBatch("lets the outer db read inside a block, seeing nothing of it", async () => {
@@ -613,9 +704,10 @@ describe("batch platforms", () => {
       prepare: (text: string) => ({ bind: (...params: unknown[]) => ({ text, params }) }),
       batch: async (statements: unknown[]) => void sent.push(...statements),
     };
-    const platform = cloudflarePlatform<DB>(d1 as never, undefined, { probe: false });
+    const platform = cloudflarePlatform<DB>(d1 as never, undefined, { probe: false, probeLimit: 3 });
     expect(platform.transactions).toBe("batch");
     expect(platform.probe).toBe(false);
+    expect(platform.probeLimit).toBe(3);
     await platform.batch!([{ sql: "select ?", parameters: [1] }]);
     expect(sent).toEqual([{ text: "select ?", params: [1] }]);
     await expect(platform.db.transaction().execute(async () => {})).rejects.toThrow(

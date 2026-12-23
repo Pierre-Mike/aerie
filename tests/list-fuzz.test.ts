@@ -121,6 +121,7 @@ const VALUES = [
   "auth.userId", "auth.role", "auth.raw.n", "auth.raw.s", "auth.raw.b", "auth.raw.f", "auth.raw.none",
   "auth.raw.neg", "auth.raw.half", "auth.raw.big", "auth.raw.zero", "auth.raw.t", "auth.raw.list",
   "auth.raw.obj", "auth.raw.missing", "auth.raw.missing.deeper", "auth.nope.x.y", "auth",
+  "-1", "-3", "-5.0", "-2.5", "-100", "-0", "-2147483649", "-9007199254740991", "-1e999",
   "null", "true", "false", "0", "1", "5", "5.0", "2.5", "100", "1e999", "9007199254740993",
   "''", "' '", "'5'", "'05'", "'0'", "'a'", "'A'", "'alice'", "'é'", "'\uD7FF'", "'\uE000'", "'😀'",
   "'2024-05-01'", "'2024-01-02T00:00:00.000Z'", "'x\\' OR \\'1\\'=\\'1'",
@@ -129,7 +130,7 @@ const OPERATORS = ["==", "!=", "===", "!==", "<", "<=", ">", ">="];
 /** Parts that never read the row, and parts the compiler has to refuse. */
 const OTHER = [
   "auth.role == 'admin'", "auth.userId", "auth", "true", "false", "null", "auth.raw.n > 1",
-  "!auth.userId", "row.b", "!row.b", "row.s == row.req", "row.n + 1 == 2", "row['s'] == 'a'",
+  "auth.raw.neg < -1", "row.n > -row.n", "!auth.userId", "row.b", "!row.b", "row.s == row.req", "row.n + 1 == 2", "row['s'] == 'a'",
 ];
 
 function makeRule(seed: number): string {
@@ -199,7 +200,7 @@ describe("list, checked against the in-memory evaluator on random input", () => 
     const leaks: string[] = [];
     const hidden: string[] = [];
     let compiled = 0;
-    for (let seed = 0; seed < 2500; seed += EVERY) {
+    for (let seed = 0; seed < 3000; seed += EVERY) {
       const rule = makeRule(seed);
       for (const auth of CALLERS) {
         const filter = compileRule(rule, { auth: auth ?? {} }, columns);
@@ -220,6 +221,20 @@ describe("list, checked against the in-memory evaluator on random input", () => 
     expect(hidden.slice(0, 5)).toEqual([]);
     expect(compiled).toBeGreaterThan(3_000 / EVERY);
   }, 60_000);
+
+  it("compiles a negative number, and selects the rows the evaluator allows", async () => {
+    const rows = makeRows(13, 80);
+    const platform = await platformWith(rows);
+    for (const rule of ["row.n > -1", "row.n <= -3", "-3 == row.n", "row.n != -1"]) {
+      const filter = compileRule(rule, { auth: {} }, columnsOf(things));
+      const decision = evaluate({ rule }, null);
+      if (!filter || decision.effect !== "rule") throw new Error(`not compiled: ${rule}`);
+      const found = await platform.db.selectFrom("things").select("id").where((eb) => filter(eb)).execute();
+      const allowed = rows.filter(decision.predicate).map((r) => r.id);
+      expect(allowed.length, rule).toBeGreaterThan(0);
+      expect(found.map((r) => r.id).sort(), rule).toEqual(allowed.sort());
+    }
+  });
 
   it("pages every allowed row exactly once, in order, for any rule and sort", async () => {
     const rows = makeRows(2, 130);

@@ -1,32 +1,26 @@
 # aerie
 
-> One config gives typed CRUD and auth on SQLite (Bun, Node, Cloudflare D1): entity files declare fields and
-> policies, the store enforces them, and HTTP routes are optional. This page is the whole reference.
+> One config gives typed CRUD and auth on SQLite (Bun, Node, Cloudflare D1): entity files declare fields and policies,
+> the store enforces them, and HTTP routes are optional. This page is the whole reference.
 
 ## Install
-
 Not on a registry: `bun add github:Pierre-Mike/aerie#<tag-or-commit>` (or a packed tarball), then
-`bun add -d typescript @types/bun`. Check with `bun test` and `bunx tsc --noEmit`. On Node: `npm install` the same
-URL, plus `better-sqlite3` and `@types/better-sqlite3`. `tsconfig.json` (the one `bun init` writes also works; leave
-`exactOptionalPropertyTypes` off):
-
+`bun add -d typescript @types/bun`; check with `bun test` and `bunx tsc --noEmit`. On Node: `npm install` the same URL,
+plus `better-sqlite3` and `@types/better-sqlite3`. `tsconfig.json` (the one `bun init` writes also works; `strict`,
+`moduleResolution`, `allowImportingTsExtensions` and `noEmit` are needed, `exactOptionalPropertyTypes` may be on or off):
 ```json
 { "compilerOptions": { "target": "ESNext", "module": "Preserve", "moduleResolution": "Bundler", "strict": true,
     "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true, "types": ["bun"] } }
 ```
-
 ## Entities and config
-
 ```ts
 // file: shop.ts
 import { defineConfig, defineEntity, type DbOf } from "aerie";
-
 export const users = defineEntity("users", {
   fields: { name: "string" },
   policies: { create: { roles: ["admin"] }, read: "public", update: { rule: "row.id == auth.userId" }, delete: { roles: ["admin"] } },
   relations: { orders: { kind: "hasMany", target: "orders", fk: "buyerId" } },
 });
-
 export const orders = defineEntity("orders", {
   fields: {                                     // the five field types; `id` (a UUID string) is added for you
     item: "string",                             // a bare type is required
@@ -47,60 +41,50 @@ export const orders = defineEntity("orders", {
   uses: [users],                                // the other entities this entity's hooks may use
 });
 
-export const cfg = defineConfig({
-  jwt: { secret: "at-least-32-bytes-of-secret-for-hs256!!" }, // load from the environment in an app
-  entities: [users, orders],
-});
+const jwt = { secret: "at-least-32-bytes-of-secret-for-hs256!!" }; // load from the environment in an app
+export const cfg = defineConfig({ jwt, entities: [users, orders] });
 export type DB = DbOf<typeof cfg>;              // row types; never write them by hand
 ```
-
-- The policy shapes are `"public"` (anyone), `"authenticated"` (any signed-in caller), `{ roles: [...] }` (the
-  token's role is one of these) and `{ rule: "..." }`. All four of create, read, update and delete must be given.
-- A rule sees `row` and `auth` (`auth.userId`, `auth.role`, `auth.raw.<claim>`). Supported: literals, `a.b`,
-  `== != < <= > >=`, `&& || !`, parentheses. A rule with a call or arithmetic refuses every row. For anonymous
-  callers `auth.userId` is undefined, so a `==` on it refuses them and a `!=` lets them through.
-- A rule is checked against a row, and a caller it refuses gets `forbidden`. Read and delete: the stored row
-  (`list` leaves the row out instead). Create: the row about to be written, after validation, defaults and
-  `beforeCreate`, a field left out being null. Update: the stored row, and the row as it would be after the patch;
-  so with the rule above an owner cannot give an order to someone else, and only `"system"` can move it.
-- `create` takes the declared fields: required ones must be there, fields with a `default` or `required: false`
-  may be left out. `update` takes any of them and applies no defaults. `null` is accepted only on
-  `required: false` fields. Unknown fields, `id`, `createdAt` and `updatedAt` in the input are dropped.
-- `jwt` is `{ secret, algorithm? }` (HS256, HS384, HS512) or `{ jwksUrl }`, each with optional `userIdClaim`
-  (default `"sub"`), `roleClaim` (default `"role"`), `issuer`, `audience`.
-- `defineConfig` throws on a duplicate entity name or an unknown relation or `uses` target. `only` and
-  `transaction` cannot be entity names. Unique constraints cannot be declared in an entity.
+- Policies are `"public"` (anyone), `"authenticated"` (any signed-in caller), `{ roles: [...] }` (the token's role is
+  one of these) or `{ rule: "..." }`; give all four of create, read, update and delete.
+- A rule sees `row` and `auth` (`auth.userId`, `auth.role`, `auth.raw.<claim>`). Supported: literals (a number may be
+  negative), `a.b`, `== != < <= > >=`, `&& || !`, parentheses. A rule with a call or arithmetic refuses every row. For
+  anonymous callers `auth.userId` is undefined, so a `==` on it refuses them and a `!=` lets them through.
+- A rule is checked against a row, and a caller it refuses gets `forbidden`. Read and delete: the stored row (`list`
+  leaves the row out instead). Create: the row about to be written, after validation, defaults and `beforeCreate`, a
+  field left out being null. Update: the stored row and the row as it would be after the patch; so with the rule above
+  an owner cannot give an order to someone else, and only `"system"` can move it.
+- `create` takes the declared fields: required ones must be there, fields with a `default` or `required: false` may be
+  left out. `update` takes any of them and applies no defaults. `null` is accepted only on `required: false` fields.
+  Unknown fields, `id`, `createdAt` and `updatedAt` in the input are dropped.
+- `jwt` is `{ secret, algorithm? }` (HS256, HS384, HS512) or `{ jwksUrl }`, each with optional `userIdClaim` (default
+  `"sub"`), `roleClaim` (default `"role"`), `issuer`, `audience`.
+- `defineConfig` throws on a duplicate entity name or an unknown relation or `uses` target. `only` and `transaction`
+  cannot be entity names. Unique constraints cannot be declared in an entity.
 
 ## Open a store (Bun) and write app functions
-
 `createStore(cfg, platform)` makes no tables: write the SQL (string, datetime, file as TEXT; int, bool as INTEGER;
-`id TEXT PRIMARY KEY`; NOT NULL for required fields; `createdAt`, `updatedAt` TEXT with timestamps). `testStore`
-makes them for you.
-
+`id TEXT PRIMARY KEY`; NOT NULL for required fields; `createdAt`, `updatedAt` TEXT with timestamps). `testStore` makes
+them for you.
 ```ts
 // file: server.ts
 import { buildApp, createStore } from "aerie";
 import { bunSqlitePlatform } from "aerie/adapters/bun-sqlite";
 import { createVerifier } from "aerie/auth";
 import { cfg, type DB } from "./shop.ts";
-
 const { platform, raw } = bunSqlitePlatform<DB>("app.db");            // default ":memory:"
 raw.run("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL)");
 export const store = createStore<DB>(cfg, platform);
 export const app = buildApp(cfg, platform);                           // Hono app; { crud: false }: no /api/<entity>
 export const verify = createVerifier(cfg.jwt);                        // await verify(token): { ok, value: Auth }
 ```
-
 App rules are plain functions over the store. In a transaction use `tx`, never `store`:
-
 ```ts
 // file: order.ts
 import type { Auth, Store, TxStore } from "aerie";
 import type { DB } from "./shop.ts";
-
 export const placeOrder = (db: TxStore<DB>, auth: Auth, item: string, quantity: number) =>
   db.orders.create({ item, quantity, buyerId: auth.userId }, { auth });
-
 export const payAndReorder = (store: Store<DB>, auth: Auth, id: string) =>
   store.transaction(async (tx) => {
     const paid = await tx.orders.update(id, { paid: true }, { auth });
@@ -108,17 +92,14 @@ export const payAndReorder = (store: Store<DB>, auth: Auth, id: string) =>
     return placeOrder(tx, auth, paid.value.item, paid.value.quantity);
   });
 ```
-
 `auth` on every store call is an `Auth` (`{ userId, role?, raw }`), `null` (anonymous) or `"system"` (skips all
 policies, for trusted code only). `createVerifier(jwt)` turns a token into `Auth`; its error kinds are listed below
 (other failures, such as an unreachable JWKS URL, throw). The routes are GET, POST `/api/<entity>` and GET, PATCH,
 DELETE `/api/<entity>/:id`, with `Authorization: Bearer`.
 
 ## Test the functions: every store call and the test kit
-
 Every call returns `{ ok: true, value }` or `{ ok: false, error: { kind, message, fields? } }`; `fields` is
 `[{ name, problem }]` on `invalid` and `conflict`. Check `res.ok` before `res.value`.
-
 ```ts
 // file: shop.test.ts
 import { expect, it } from "bun:test";
@@ -126,17 +107,14 @@ import { seed, testAuth, testStore, testToken } from "aerie/testing";
 import { buildApp } from "aerie";
 import { cfg } from "./shop.ts";
 import { payAndReorder, placeOrder } from "./order.ts";
-
 it("works as documented", async () => {
   const { store, platform } = await testStore(cfg); // fresh in-memory database, tables made from cfg
   // Ids are generated: seed targets first and use the returned rows.
   const { users } = await seed(store, { users: [{ name: "ann" }, { name: "bob" }] });
-  const ann = testAuth({ userId: users[0]!.id });
-  const bob = testAuth({ userId: users[1]!.id, role: "user" });
-
-  const made = await placeOrder(store, ann, "tea", 2);
-  if (!made.ok) throw new Error(made.error.message); // value: the whole row, paid: false
-  const id = made.value.id;
+  const ann = testAuth({ userId: users[0]!.id }), bob = testAuth({ userId: users[1]!.id, role: "user" });
+  const made = await placeOrder(store, ann, "tea", 2); // value: the whole row, paid: false
+  if (!made.ok) throw new Error(made.error.message);
+  const id = made.value.id, scoped = store.only("orders"); // `scoped` has orders and nothing else
   const other = await store.orders.create({ item: "tea", quantity: 2, buyerId: ann.userId }, { auth: bob });
   expect(!other.ok && other.error.kind).toBe("forbidden");   // the create rule: not for someone else
   // A wrong type does not compile, so cast that one value to test it. Never cast the whole input.
@@ -144,36 +122,28 @@ it("works as documented", async () => {
   expect(bad.ok ? null : bad.error.fields).toEqual([{ name: "quantity", problem: "expected int, got string" }]);
   const got = await store.orders.get(id, { auth: ann, include: ["buyer"] });
   expect(got.ok && (got.value as any).buyer.name).toBe("ann"); // included rows are not in the row type
-  const denied = await store.orders.get(id, { auth: null });
+  const denied = await store.orders.get(id, { auth: null }), noRole = await store.orders.delete(id, { auth: ann });
   expect(!denied.ok && denied.error.kind).toBe("forbidden"); // a row rule said no
-  const noRole = await store.orders.delete(id, { auth: ann });
   expect(!noRole.ok && noRole.error.kind).toBe("denied");    // the policy itself said no
-  const page = await store.orders.list({
-    auth: ann,
-    where: { paid: false, quantity: { gte: 1 }, item: { in: ["tea"] } }, // AND; also gt, lt, lte
-    orderBy: "-createdAt",                                               // one field, "-" for descending
-    limit: 2,                                                            // default 50, 1 to 200
-    cursor: null,                                                        // or the last page's nextCursor
+  const page = await store.orders.list({ auth: ann,
+    where: { paid: false, quantity: { gte: 1 }, item: { in: ["tea"] }, dueAt: { null: true } }, // AND; also gt, lt, lte
+    orderBy: "-createdAt", limit: 2, cursor: null, // one field, "-": descending; limit 1 to 200, default 50; a nextCursor
   });
   expect(page.ok && [page.value.rows.length, page.value.nextCursor]).toEqual([1, null]);
-  const changed = await store.orders.update(id, { paid: true }, { auth: ann });
-  expect(changed.ok && changed.value.paid).toBe(true);       // value: the whole updated row
+  expect(await store.orders.update(id, { paid: true }, { auth: ann })).toMatchObject({ value: { paid: true } }); // the row
   const stranger = await store.orders.update(id, { paid: false }, { auth: bob });
   expect(!stranger.ok && stranger.error.kind).toBe("forbidden");
   const given = await store.orders.update(id, { buyerId: bob.userId }, { auth: ann });
   expect(!given.ok && given.error.kind).toBe("forbidden");   // the rule fails for the row after the patch
   expect((await payAndReorder(store, ann, id)).ok).toBe(true); // one transaction: paid, and a new order
-  const scoped = store.only("orders");                       // has orders and nothing else
   expect((await scoped.orders.delete(id, { auth: "system" })).ok).toBe(true); // value: undefined
-  const gone = await scoped.orders.get(id, { auth: "system" });
-  expect(!gone.ok && gone.error.kind).toBe("not-found");
+  expect(await scoped.orders.get(id, { auth: "system" })).toMatchObject({ error: { kind: "not-found" } });
   const app = buildApp(cfg, platform);                       // testing over HTTP
   const token = await testToken({ sub: ann.userId }, "at-least-32-bytes-of-secret-for-hs256!!");
   const res = await app.request("/api/orders", { headers: { Authorization: `Bearer ${token}` } });
   expect(res.status).toBe(200);
 });
 ```
-
 | Call | Success value | Error kinds, in the order they are checked |
 |---|---|---|
 | `create(data, { auth })` | row | `denied`, `invalid`, `forbidden`, `relation-not-found`, `conflict` |
@@ -185,34 +155,31 @@ it("works as documented", async () => {
 - Store error kinds: `denied`, `forbidden`, `not-found`, `invalid`, `relation-not-found`, `conflict`.
   Over HTTP: 403, 403, 404, 400, 400, 409, with the body `{ error, fields? }`.
 - Auth error kinds: `missing`, `malformed`, `expired`, `bad-signature`, `bad-claims`.
-- `denied`: the policy refuses the caller whatever the row (not signed in, wrong role). `forbidden`: a row rule
-  refuses this row. `relation-not-found`: a `belongsTo` fk names no row. Other database errors are thrown.
-- `list` applies the read rule first, then `where`, `orderBy` and `limit`: a page holds up to `limit` rows the
-  caller may read, and a stranger gets no rows, not an error. Without `orderBy` rows come by `id`, which is random.
-  `nextCursor` is `null` on the last page; pass it back with the same `orderBy`. A bad `where`, `orderBy`, `limit`
-  or `cursor` is `invalid`. `where: { dueAt: null }` finds unset. Rows made in the same millisecond tie on
-  `createdAt` and then sort by id: to test an order, `await Bun.sleep(2)` between creates.
-- `await store.transaction(async (tx) => ...)` commits only if every write succeeded: return a failed result to get
-  it back; ignore one, or throw, and it rejects. No nesting. On D1, one batch: no `list`/`include` of a table it
-  wrote; a row changed meanwhile is a `conflict`, single writes too, after its after hooks ran.
+- `denied`: the policy refuses the caller whatever the row (not signed in, wrong role). `forbidden`: a row rule refuses
+  this row. `relation-not-found`: a `belongsTo` fk names no row. Other database errors are thrown.
+- `list` applies the read rule first, then `where`, `orderBy` and `limit`: a page holds up to `limit` rows the caller
+  may read, and a stranger gets no rows, not an error. Without `orderBy` rows come by `id`, which is random.
+  `nextCursor` is `null` on the last page; pass it back with the same `orderBy`. A bad `where`, `orderBy`, `limit` or
+  `cursor` is `invalid`. `where: { dueAt: null }` finds unset, `{ dueAt: { null: false } }` set (over HTTP
+  `where[dueAt][null]=true` or `false`). Rows made in the same millisecond tie on `createdAt` and then sort by id: to
+  test an order, `await Bun.sleep(2)` between creates.
+- `await store.transaction(async (tx) => ...)` commits only if every write succeeded: return a failed result to get it
+  back; ignore one, or throw, and it rejects. No nesting. On D1, one batch: no `list`/`include` of a table it wrote; a
+  row changed meanwhile is a `conflict`, single writes too, after its after hooks ran.
 - `testStore(cfg)` resolves to `{ store, platform }` on `bun:sqlite` or, on Node, better-sqlite3. Its tables have no
   unique constraints or foreign keys, so `conflict` cannot happen on them: that needs a UNIQUE column in your own SQL.
-- `seed(store, { entity: rows })` writes with `"system"` in key order, returns the rows under the same keys and
-  throws at the first bad one, naming the entity, the row and the field. `testAuth({ userId, role? })` is an `Auth`;
+- `seed(store, { entity: rows })` writes with `"system"` in key order, returns the rows under the same keys and throws
+  at the first bad one, naming the entity, the row and the field. `testAuth({ userId, role? })` is an `Auth`;
   `testToken(claims, secret)` signs a token that lasts one hour.
 
 ## Do not
-
 - Do not write raw queries (`platform.db`) for what the store covers: they skip policies and validation.
-- Do not pass `"system"` from a request handler; pass the caller's `auth`.
-- Do not put app rules in hooks; write a function that uses the store.
-- Do not call the store without `await`, or use `res.value` without checking `res.ok`.
+- Do not pass `"system"` from a request handler (pass the caller's `auth`), or put app rules in hooks (write a function
+  that uses the store). Do not call the store without `await`, or use `res.value` without checking `res.ok`.
 - Inside a transaction use `tx`, not `store` or `platform.db`.
 
 ## Every export
-
 Each name is listed once, under the first module below that exports it.
-
 - `aerie`: `createStore`, `buildApp`, `BuildOpts`, `defineRoute`, `defineConfig`, `defineEntity`, `TransactionError`,
   `Entity`, `EntityConfig`, `DbOfList`, `DbOf`, `RowOf`, `InputOf`, `Cfg`, `EntityDef`, `FieldDef`, `FieldType`,
   `Policy`, `RoutePolicy`, `RelationDef`, `RouteDef`, `RouteCtx`, `Method`, `Validator`, `Hooks`, `HookCtx`, `Auth`,

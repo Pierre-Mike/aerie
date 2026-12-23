@@ -24,6 +24,7 @@
 - On D1 a transaction is one atomic batch: writes are queued, and guards abort the batch if a row that was read has changed (`conflict`) or a relation target is gone. `Platform.transactions` can be `"batch"`, with `Platform.batch` and `Platform.probe`; `cloudflarePlatform(d1, r2, { probe: false })` skips the trial batch per write, which only the first 25 writes of a block get. Inside a transaction on D1, `list` and `include` reject on a table with a write waiting, and `ctx.platform.db` is read-only. See "Transactions on D1" in the README. The guards rely on SQLite's `bad JSON path` error text, verified on local D1 only.
 - A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
 - CI: type check, tests on Node, on Bun and on a local Cloudflare D1, and a check that installs the packed tarball.
+- `Platform.probeLimit` and `cloudflarePlatform(d1, r2, { probeLimit })` set how many writes of a block get the early check (default 25).
 - `test:d1` runs the store, route and HTTP suites on a local D1 through miniflare.
 - `llms.txt`, a one-page reference for coding agents, shipped in the package. A test keeps its export and error-kind lists equal to the code and runs its examples.
 - `testStore` and `seed` in `aerie/testing`: a store on an in-memory database with tables made from the config.
@@ -35,8 +36,16 @@
 - A `{ rule }` policy on `create` was never checked, so any caller, anonymous included, could create rows. The rule is now checked against the row about to be written, and a caller it refuses gets `forbidden` (403).
 - A `{ rule }` policy on `update` was checked against the stored row only, so an owner could hand a row to someone else. It must now also hold for the row after the patch. An update that changes a field the rule reads to a value the rule refuses now fails with `forbidden`; use `"system"` auth for such a change.
 
+- A negative number in a rule (`row.n > -1`) refused every row. A minus on a number literal now works, in memory and in SQL.
+- A call on the outer store inside a transaction or hook that nobody awaited was an unhandled rejection, which can stop a Node process. The transaction now rejects with `TransactionError`, also when the code catches that call's error.
+- On D1, a raw query such as `select 1; delete from ...` on a hook's `ctx.platform.db` passed the read-only check and ran the second statement. Only one `SELECT` or `WITH ... SELECT` goes through now.
+- On D1, a change that a column's collation calls equal (only the case in a `COLLATE NOCASE` column, only trailing spaces in `RTRIM`) went unnoticed, and the row was written anyway. It is a `conflict` now.
+- `defineRoute` with `uses: []` typed `ctx.store` as the whole store while it held nothing. The type now holds nothing too.
+- `where[f][null]=false` over HTTP answered "expected string, got object". It now means "is set", and `list` takes `where: { f: { null: false } }` on the store and the typed client.
+
 ### Changed
 
+- A write does less work: what an entity store needs from the config alone is worked out once, when the store is created.
 - `Platform.storage` is now the `aerie/storage` contract, which breaks the old shape. `put` takes `{ contentType, metadata }` instead of a content type, every call returns a result, and `get` returns the file with its content type and metadata instead of the bytes.
 - `signedUrl` is gone (on disk it returned a `file://` path). Use `signDownload` and `signUpload`.
 - Files written by the old `fsStorage` are not read by the new one, which lays its folder out by hash.
