@@ -113,7 +113,7 @@ bun run check:pack          # install the packed tarball into an empty project a
 |---|---|
 | `src/` | The library. `src/index.ts` is the `aerie` root export; it loads no config |
 | `samples/worker/` | A runnable Cloudflare Workers app: entry, config, entity files, custom routes, `wrangler.jsonc`, migration |
-| `samples/posts/` | Drizzle schema, policies and an in-process demo (`node samples/posts/demo.ts`, Node 23+) |
+| `samples/posts/` | Drizzle schema, policies and an in-process demo (`node --experimental-transform-types samples/posts/demo.ts`, Node 22.7+) |
 
 The samples import from `../../src` so they run without a build. In your app, import from `aerie` and its subpaths.
 
@@ -585,7 +585,13 @@ try {
 
 Any other database error is thrown by the store, and a route answers 500 without the driver's message.
 
-`fieldsFrom(table)` carries `notNull`, defaults and a column's `.unique()` over from Drizzle. A nullable column is `required: false`. A column with an SQL default is left to the database, so the row returned by `create` does not include it. `$defaultFn` runs only in Drizzle's own inserts, so such a column stays required when it is `notNull`.
+`fieldsFrom(table)` carries `notNull`, defaults and a column's `.unique()` over from Drizzle. A nullable column is `required: false`. A nullable column with an SQL default is left to the database, so the row returned by `create` does not include it. `$defaultFn` runs only in Drizzle's own inserts, so such a column stays required when it is `notNull`.
+
+The fields are typed, so an entity declared with `fieldsFrom(table)` has the row types of one with hand-written fields: `DbOf<typeof cfg>`, the store, `testStore` and the typed client all follow the table, and we write no row type by hand. A text column is `string`, any number column `number` (stored as a whole number), `mode: "boolean"` is `boolean`, and a timestamp mode is an ISO 8601 string. `create` may leave out nullable columns and ones with `.default(...)`. A field written after the spread (`{ ...fieldsFrom(table), dueAt: { type: "datetime", required: false } }`) wins, in the types too. A json, bigint, blob, text-mode `numeric` or custom column does not compile, and throws.
+
+`fieldsFrom` refuses a table whose rows it could not type truthfully. Three cases do not compile, and throw: a key that is not the column name (`buyerId: text("buyer_id")`), an `id` that is not a text column, and a table with no `id`. Two throw when the manifest loads, because Drizzle's types cannot tell them from `.default(value)`: `$onUpdate`, which the store does not run, and a `notNull` column with an SQL default, whose value `create` cannot return (in a batch transaction, as on D1, nothing is written before the commit). Use `.default(value)`, `timestamps: true` or a hook instead.
+
+Four limits to know. A generated column is not a field: `get` and `list` read it, the row type does not have it, and we cannot filter on it. An integer primary key other than `id` is required like any other column. Drizzle's `enum` and `$type` are not checked by the store, so those columns are plain `string` or `number`. A timestamp-mode column holds the ISO text the store writes, not the integer Drizzle writes, so read and write it through the store only.
 
 ## Use it without HTTP
 
@@ -766,7 +772,7 @@ export const posts = sqliteTable("posts", {
 export const cfg = {
   entities: {
     posts: {
-      fields: fieldsFrom(posts),                    // ← derived, not duplicated
+      fields: fieldsFrom(posts),                    // ← derived and typed, not duplicated
       policies: { /* ... */ },
       relations: { /* ... */ },
     },
@@ -785,7 +791,7 @@ For an app split into features, we keep each table beside its entity in one mani
 
 ## Status
 
-699 tests pass on Node and 575 on Bun. On a local D1 and R2, 490 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
+723 tests pass on Node and 575 on Bun. On a local D1 and R2, 490 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL
@@ -799,7 +805,7 @@ For an app split into features, we keep each table beside its entity in one mani
 - Test kit — `testStore` and `seed` in `aerie/testing`; a one-page reference in `llms.txt`
 - In-process store — `createStore<DB>()` runs the same engine without HTTP; CRUD routes optional via `buildApp(cfg, platform, { crud: false })`
 - D1 adapter (Workers), better-sqlite3 adapter (Node), bun:sqlite adapter (Bun)
-- Drizzle bridge — `fieldsFrom(table)` derives aerie fields from a Drizzle schema; migrations via `drizzle-kit`
+- Drizzle bridge — `fieldsFrom(table)` derives typed aerie fields, and so the row types, from a Drizzle schema; migrations via `drizzle-kit`
 
 Not production-ready. Known gaps: computed fields (function-based read-only columns), OpenAPI export, multi-tenant patterns, soft-delete sugar, Postgres/MySQL platform adapters (Kysely supports them — just need wiring).
 

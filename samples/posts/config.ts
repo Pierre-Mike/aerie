@@ -2,8 +2,7 @@
 // Edit this, run `drizzle-kit generate` to emit migrations, restart.
 
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import type { InferSelectModel } from "drizzle-orm";
-import type { Cfg } from "../../src/engine/types.ts";
+import type { Cfg, DbOf } from "../../src/engine/types.ts";
 import { fieldsFrom } from "../../src/engine/drizzle.ts";
 
 // ── schema (Drizzle owns columns + migrations) ────────────────────────────────
@@ -23,7 +22,7 @@ export const posts = sqliteTable("posts", {
 });
 
 // ── policies / relations (aerie owns auth + CRUD shape) ───────────────────────
-export function buildSampleConfig(secret: string): Cfg {
+export function buildSampleConfig(secret: string) {
   return {
     jwt: { secret, userIdClaim: "sub", roleClaim: "role" },
     entities: {
@@ -52,13 +51,10 @@ export function buildSampleConfig(secret: string): Cfg {
         },
       },
     },
-  };
+  } satisfies Cfg;
 }
 
-// Row types come straight from Drizzle — no parallel TS schema to maintain.
-export type DB = {
-  users: InferSelectModel<typeof users>;
-  posts: InferSelectModel<typeof posts>;
-};
+// Row types come from the tables, through `fieldsFrom`: no parallel TS schema to maintain.
+export type DB = DbOf<ReturnType<typeof buildSampleConfig>>;
 
 export const SECRET = "sample-secret-32-bytes-minimum-padding-x";

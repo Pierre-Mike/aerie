@@ -168,9 +168,10 @@ describe("llms.txt examples", () => {
 const user = await store.users.create({ name: "ann" }, { auth: "system" });
 if (!user.ok) throw new Error(user.error.message);
 const auth = { userId: user.value.id, raw: {} };
-const row = { item: "tea", quantity: 1, buyerId: auth.userId, paid: false, dueAt: null, receipt: null };
-const made = await store.orders.create(row, { auth });
+const made = await store.orders.create({ item: "tea", quantity: 1, buyerId: auth.userId }, { auth });
 if (!made.ok) throw new Error(made.error.message);
+const paid: boolean = made.value.paid; // the migration's default
+if (paid) throw new Error("a new order is paid");
 const page = await store.orders.list({ auth });
 if (!page.ok || page.value.rows[0]?.id !== made.value.id) throw new Error("the row is not listed");
 const again = await store.users.create({ name: "ann" }, { auth: "system" });

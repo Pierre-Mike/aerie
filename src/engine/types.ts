@@ -148,17 +148,8 @@ type ResolveType<T> = T extends FieldType
     ? U
     : never;
 
-type TsType<T extends FieldType> = T extends "string"
-  ? string
-  : T extends "int"
-    ? number
-    : T extends "bool"
-      ? boolean
-      : T extends "datetime" | "file"
-        ? string
-        : never;
-
-type FieldValue<F> = TsType<ResolveType<F> & FieldType>;
+/** Looked up, not computed: a conditional type would show `boolean` under its own name in errors and hovers. */
+type TsTypes = { string: string; int: number; bool: boolean; datetime: string; file: string };
 
 // Phantom keys on a row type, never present at run time. They let `InputOf`
 // tell which columns a caller may leave out (`default`) or never sends
@@ -173,9 +164,9 @@ type DefaultedKeys<F> = {
   [K in keyof F]: [F[K]] extends [{ default: {} | null }] ? K : never;
 }[keyof F];
 
-type Columns<F> = { [K in keyof F as K extends OptionalKeys<F> ? never : K]: FieldValue<F[K]> } & {
+type Columns<F> = { [K in keyof F as K extends OptionalKeys<F> ? never : K]: TsTypes[ResolveType<F[K]> & FieldType] } & {
   // Optional columns may be left out on create, and read back as null.
-  [K in keyof F as K extends OptionalKeys<F> ? K : never]?: FieldValue<F[K]> | null;
+  [K in keyof F as K extends OptionalKeys<F> ? K : never]?: TsTypes[ResolveType<F[K]> & FieldType] | null;
 };
 
 type Timestamps<E> = E extends { timestamps?: infer T }
@@ -208,8 +199,9 @@ export type RowOf<E extends EntityDef> = Flat<
 
 type Marked<R, S extends symbol> = S extends keyof R ? Extract<R[S], keyof R> : never;
 
+// Mapped in both cases, so an error shows the fields and not how they were worked out.
 type SentAll<R, I> = [Dated<R>] extends [never]
-  ? I
+  ? { [K in keyof I]: I[K] }
   : { [K in keyof I]: K extends Dated<R> ? I[K] | Date : I[K] };
 
 /** What `create` takes for a row type: no `id` or timestamps, defaulted columns optional. */

@@ -4,7 +4,7 @@
 
 ### Docs
 
-- `llms.txt` teaches one manifest per feature (Drizzle table, then `fieldsFrom`) as the way to declare an entity, and its test writes the migration with `drizzle-kit` and runs the store on it.
+- `llms.txt` teaches one manifest per feature (Drizzle table, then `fieldsFrom`) as the way to declare an entity, and its test writes the migration with `drizzle-kit` and runs the store on it. Its row types now come from `DbOf<typeof cfg>` alone.
 
 ### Security
 
@@ -18,9 +18,11 @@
 - An included `hasMany` holds at most 200 rows per parent, in the target's default order, with `<name>NextCursor` beside it; it held every row, in no set order. To upgrade: where `<name>NextCursor` is not `null`, read on with `list` (`where` on the foreign key, and that cursor), and index `(fk, createdAt, id)`. A field or relation already called `<name>NextCursor` has to be renamed.
 - A `datetime` takes an ISO 8601 date-time with a zone, or a `Date`, and is stored and read back as `YYYY-MM-DDTHH:mm:ss.sssZ` (UTC), also in `where`, defaults and hook results; a date alone or a time without a zone is `invalid`, and was stored as sent. To upgrade: send a zone, and rewrite each datetime column once: `UPDATE t SET c = strftime('%Y-%m-%dT%H:%M:%fZ', c)` (it reads a value without a zone as UTC and a date alone as midnight UTC, so check that is what you meant). A rule compares the stored text, so `createStore` now throws for a datetime literal in a rule that is not in the stored form, and says what to write.
 - `list` with no `orderBy` returns the newest rows first (`-createdAt`, then `id`) on entities with `timestamps: true`; it was `id` order. To upgrade: pass `orderBy: "id"` for the old order, restart paging (a cursor from the old default is `invalid`), and create an index on `("createdAt", "id")`.
+- `fieldsFrom` refuses what it could not type truthfully. It throws for `$onUpdate`, for a `notNull` column with an SQL default, for a text-mode `numeric` column, for a key that is not the column name, for an `id` that is not text and for a table with no `id`; the last four do not compile either. A generated column is no longer a field. To upgrade: use `.default(value)`, `timestamps: true` or a hook in place of `$onUpdate` and the SQL default, `numeric(name, { mode: "number" })`, and the column name as the key.
 
 ### Added
 
+- `fieldsFrom(table)` is typed: an entity built from a Drizzle table has the same row types as one with hand-written fields, in `DbOf`, `createStore`, `testStore`, `seed` and the typed client. `create` may leave out nullable columns and ones with `.default(...)`, and a field written after the spread overrides the column in the types too. No hand-written `DB` type or `InferSelectModel` is needed. A table with a json, bigint, blob or custom column no longer compiles (it threw before, and still does). To upgrade: replace a hand-written `DB` type with `DbOf<typeof cfg>`; an old one keeps working.
 - `aerie/storage`: one storage contract (`put`, `get`, `head`, `list`, `delete`, `signUpload`, `signDownload`, `scope`) with adapters for memory, disk (`aerie/storage/fs`) and R2 (`aerie/storage/r2`), and `storageHandler` to serve the signed URLs of memory and disk. It does not import the database side. The same test suite runs on all three.
 - Storage takes large files in parts: `startUpload`, `signPart`, `finishUpload` and `cancelUpload`, with the same behaviour on memory, disk and R2. Each part goes to its own signed URL and can be sent again alone, and the file appears only at the finish. `storageHandler` serves the part URLs of memory and disk. On R2 the upload is made through the binding and the parts go to presigned `UploadPart` URLs: tested in miniflare and by the structure of the URL, not yet on real R2. With `maxBytes`, one upload never holds more than that on memory and disk, and on R2 a finish over the limit is refused before the parts are joined when the signing values are set, so the file that was there stays. See "Large files in parts" in the README.
 - `aerie/db`, a second name for the package root.

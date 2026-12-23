@@ -1,8 +1,9 @@
 // In-process end-to-end demo. Drizzle owns the schema + migrations; aerie owns
 // auth, policies, CRUD routes, and the typed client.
 //
-// Run with Node 23+ (native TS stripping):
-//   node samples/posts/demo.ts
+// Run with Node 22.7 or later. The sources use parameter properties, which
+// plain type stripping does not handle, so Node has to transform them:
+//   node --experimental-transform-types samples/posts/demo.ts
 //
 // Bun won't work — better-sqlite3 isn't supported in the Bun runtime.
 

@@ -14,7 +14,7 @@ One feature (a slice) has one manifest: its Drizzle table and, beside it, the ae
 ```ts
 // file: slices/orders/manifest.ts
 import { defineEntity } from "aerie";
-import { fieldsFrom } from "aerie/drizzle"; // columns become fields: type, notNull, default, .unique()
+import { fieldsFrom } from "aerie/drizzle"; // columns become typed fields: type, notNull, default, .unique()
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { users } from "../users/manifest.ts";
 export const ordersTable = sqliteTable("orders", { // table named as the entity, each column as its key
@@ -29,8 +29,8 @@ export const ordersTable = sqliteTable("orders", { // table named as the entity,
 
 export const orders = defineEntity("orders", {
   fields: {
-    ...fieldsFrom(ordersTable),                 // json columns are rejected
-    dueAt: { type: "datetime", required: false }, // ISO 8601 with a zone, or a Date; kept as UTC "...Z"; no date alone
+    ...fieldsFrom(ordersTable),                 // json, blob, numeric and custom columns do not compile
+    dueAt: { type: "datetime", required: false }, // overrides the column: ISO 8601 with a zone, or a Date; kept as UTC "...Z"; no date alone
     receipt: { type: "file", required: false }, // a storage key, a string
   },
   timestamps: true,
@@ -56,19 +56,15 @@ export const users = defineEntity("users", {
   relations: { orders: { kind: "hasMany", target: "orders", fk: "buyerId" } },
 });
 ```
-`defineConfig` gathers the entities. `fieldsFrom` gives no row types yet, so take them from the tables:
+`defineConfig` gathers the entities, and `DbOf` gives every row type. Never write a row type by hand:
 ```ts
 // file: shop.ts
 import { defineConfig, type DbOf } from "aerie";
-import type { InferSelectModel } from "drizzle-orm";
-import { orders, ordersTable } from "./slices/orders/manifest.ts";
-import { users, usersTable } from "./slices/users/manifest.ts";
+import { orders } from "./slices/orders/manifest.ts";
+import { users } from "./slices/users/manifest.ts";
 const jwt = { secret: "at-least-32-bytes-of-secret-for-hs256!!" }; // load from the environment in an app
 export const cfg = defineConfig({ jwt, entities: [users, orders] });
-export type DB = {
-  users: InferSelectModel<typeof usersTable>;
-  orders: InferSelectModel<typeof ordersTable> & DbOf<typeof cfg>["orders"]; // `& DbOf`: timestamps left out of create
-};
+export type DB = DbOf<typeof cfg>; // DB["orders"]: { id: string; item: string; quantity: number; paid: boolean; dueAt?: string | null; ... }
 ```
 - `drizzle-kit` writes migrations from the manifests and you apply them; aerie runs none and `createStore` makes no tables: `bunx --bun drizzle-kit generate --dialect sqlite --schema "./slices/*/manifest.ts" --out ./drizzle` (keep `--bun`; `npx` on Node).
 - `.unique()` (a table-level `uniqueIndex` is not read) means `unique: true`: a repeat is `conflict`, several nulls are fine. The migration must make that index, or the first write throws with the SQL to run.
@@ -77,7 +73,8 @@ export type DB = {
 - Policies are `"public"` (anyone), `"authenticated"` (any signed-in caller), `{ roles: [...] }` (the token's role is one of these) or `{ rule: "..." }`; give all four of create, read, update and delete.
 - A rule sees `row` and `auth` (`auth.userId`, `auth.role`, `auth.raw.<claim>`). Supported: literals (a number may be negative), `a.b`, `== != < <= > >=`, `&& || !`, parentheses. A rule with a call or arithmetic refuses every row. For anonymous callers `auth.userId` is undefined, so a `==` on it refuses them and a `!=` lets them through. Write a datetime literal as stored, `row.dueAt < '2030-01-01T00:00:00.000Z'`: `createStore` throws for any other form.
 - A rule is checked against a row, and a caller it refuses gets `forbidden`. Read and delete: the stored row (`list` leaves the row out instead). Create: the row about to be written, after validation, defaults and `beforeCreate`, a field left out being null. Update: the stored row and the row as it would be after the patch; so with the rule above an owner cannot give an order to someone else, and only `"system"` can move it.
-- These row types make `create` ask for every column but `id` and the timestamps: pass `null` or the default. At run time it needs the required fields, and ones with a `default` or `required: false` may be left out. `update` takes any field and applies no defaults. `null` is accepted only on `required: false` fields. Unknown fields, `id`, `createdAt` and `updatedAt` in the input are dropped.
+- Row types follow the fields: a text column is `string`, a number column `number`, `mode: "boolean"` `boolean`, a timestamp mode an ISO string; a nullable column is `T | null` and may be absent. Drizzle's `enum`, `$type` and `$defaultFn` are not applied by the store. `fieldsFrom` throws for `$onUpdate`, for a `notNull` column with an SQL default (use `.default(value)` or `timestamps: true`), for a key that is not the column name and for an `id` that is not text.
+- `create` takes the required fields; nullable columns and ones with a `.default(...)` may be left out, and `id` and the timestamps are filled. `update` takes any field and applies no defaults. `null` is accepted only on `required: false` fields. A wrong field name or value type does not compile. Unknown fields, `id`, `createdAt` and `updatedAt` in untyped input are dropped.
 - `jwt` is `{ secret, algorithm? }` (HS256, HS384, HS512) or `{ jwksUrl }`, each with optional `userIdClaim` (default `"sub"`), `roleClaim` (default `"role"`), `issuer`, `audience`.
 - `defineConfig` throws on a duplicate entity name or an unknown relation or `uses` target. `only` and `transaction` cannot be entity names.
 
@@ -102,7 +99,7 @@ App rules are plain functions over the store. In a transaction use `tx`, never `
 import type { Auth, Store, TxStore } from "aerie";
 import type { DB } from "./shop.ts";
 export const placeOrder = (db: TxStore<DB>, auth: Auth, item: string, quantity: number) =>
-  db.orders.create({ item, quantity, buyerId: auth.userId, paid: false, dueAt: null, receipt: null }, { auth });
+  db.orders.create({ item, quantity, buyerId: auth.userId }, { auth }); // paid, dueAt, receipt: left out
 export const payAndReorder = (store: Store<DB>, auth: Auth, id: string) =>
   store.transaction(async (tx) => {
     const paid = await tx.orders.update(id, { paid: true }, { auth });
@@ -118,19 +115,18 @@ Every call returns `{ ok: true, value }` or `{ ok: false, error: { kind, message
 // file: shop.test.ts
 import { expect, it } from "bun:test";
 import { seed, testAuth, testStore, testToken } from "aerie/testing";
-import { buildApp, type Store } from "aerie";
-import { cfg, type DB } from "./shop.ts";
+import { buildApp } from "aerie";
+import { cfg } from "./shop.ts";
 import { payAndReorder, placeOrder } from "./order.ts";
 it("works as documented", async () => {
-  const kit = await testStore(cfg); // fresh in-memory database, tables made from cfg
-  const store = kit.store as unknown as Store<DB>, platform = kit.platform; // the row types of shop.ts
+  const { store, platform } = await testStore(cfg); // fresh in-memory database, tables made from cfg; a typed Store<DB>
   const { users } = await seed(store, { users: [{ name: "ann" }, { name: "bob" }] }); // ids are generated: use these
   expect(await store.users.create({ name: "ann" }, { auth: "system" })).toMatchObject({ error: { kind: "conflict" } });
   const ann = testAuth({ userId: users[0]!.id }), bob = testAuth({ userId: users[1]!.id, role: "user" });
   const made = await placeOrder(store, ann, "tea", 2); // value: the whole row
   if (!made.ok) throw new Error(made.error.message);
   const id = made.value.id, scoped = store.only("orders"); // `scoped` has orders and nothing else
-  const row = { item: "tea", quantity: 2, buyerId: ann.userId, paid: false, dueAt: null, receipt: null };
+  const row = { item: "tea", quantity: 2, buyerId: ann.userId, dueAt: null }; // null or left out: the same
   expect(await store.orders.create(row, { auth: bob })).toMatchObject({ error: { kind: "forbidden" } }); // the create rule
   // A wrong type does not compile, so cast that one value to test it. Never cast the whole input.
   const bad = await store.orders.create({ ...row, quantity: "2" as any }, { auth: ann });
