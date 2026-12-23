@@ -25,7 +25,23 @@ async function emptyBucket(): Promise<R2Bucket> {
 
 const signing = { accountId: "acc", bucketName: "B", accessKeyId: "AKID", secretAccessKey: "secret" };
 
-storageContract("r2", async (opts) => r2Storage(await emptyBucket(), { ...signing, ...opts }));
+// A client would PUT the part to the presigned URL. Here the binding takes it,
+// and the tag is quoted as R2's S3 API quotes its ETag header.
+storageContract("r2", async (opts) => r2Storage(await emptyBucket(), { ...signing, ...opts }), {
+  miniflare: true,
+  async sendPart(_storage, signed, { key, uploadId, part }, body) {
+    const query = new URL(signed.url).searchParams;
+    expect([query.get("uploadId"), query.get("partNumber")]).toEqual([uploadId, String(part)]);
+    const bucket = (await mf.getR2Bucket("B")) as unknown as R2Bucket;
+    try {
+      const sent = await bucket.resumeMultipartUpload(key, uploadId).uploadPart(part, body);
+      return { status: 200, tag: `"${sent.etag}"` };
+    } catch (error) {
+      if (String(error).includes("(10024)")) return { status: 404, tag: "" };
+      throw error;
+    }
+  },
+});
 
 describe("r2 without signing credentials", () => {
   it("does everything but sign", async () => {
@@ -33,9 +49,20 @@ describe("r2 without signing credentials", () => {
     value(await files.put("a", "x", { contentType: "text/plain" }));
     expect(await value(await files.get("a")).text()).toBe("x");
     expect(value(await files.list()).items).toEqual([{ key: "a", size: 1, contentType: "text/plain" }]);
-    for (const res of [await files.signUpload("a"), await files.signDownload("a")]) {
+    for (const res of [await files.signUpload("a"), await files.signDownload("a"), await files.signPart("a", "id", 1)]) {
       expect(!res.ok && res.error.kind).toBe("signing-not-configured");
     }
+    // Starting, finishing and cancelling an upload in parts need no credentials.
+    const bucket = (await mf.getR2Bucket("B")) as unknown as R2Bucket;
+    const { uploadId } = value(await files.startUpload("big", { contentType: "text/plain" }));
+    const { etag } = await bucket.resumeMultipartUpload("big", uploadId).uploadPart(1, "parts");
+    expect(value(await files.finishUpload("big", uploadId, [{ part: 1, tag: etag }]))).toEqual({
+      key: "big",
+      size: 5,
+      contentType: "text/plain",
+    });
+    value(await files.cancelUpload("b", value(await files.startUpload("b")).uploadId));
+    value(await files.delete("big"));
     value(await files.delete("a"));
   });
 });

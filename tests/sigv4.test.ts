@@ -85,6 +85,56 @@ describe("R2 signed URLs", () => {
     expect(capped.query["X-Amz-SignedHeaders"]).toBe("host");
   });
 
+  // Not yet tried against real R2: the URL is checked by its parts.
+  it("points a part at S3's UploadPart, with the part number and the upload id signed", async () => {
+    const sign = (part: number, uploadId: string, opts = {}) => parts(files.signPart("big file.bin", uploadId, part, opts));
+    const { res, url, query } = await sign(3, "an-id_with-all.its~chars", { expiresIn: 60 });
+    expect(url.origin).toBe("https://acc.r2.cloudflarestorage.com");
+    expect(url.pathname).toBe("/files/users/alice/big%20file.bin");
+    expect(res).toMatchObject({ method: "PUT", headers: {}, expiresAt: "2030-01-02T03:05:05.000Z" });
+    expect(query).toEqual({
+      partNumber: "3",
+      uploadId: "an-id_with-all.its~chars",
+      "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+      "X-Amz-Credential": "AKID/20300102/auto/s3/aws4_request",
+      "X-Amz-Date": "20300102T030405Z",
+      "X-Amz-Expires": "60",
+      "X-Amz-SignedHeaders": "host",
+      "X-Amz-Signature": expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+    // Both are inside the signature: another part or upload is another URL.
+    const signatures = [query, (await sign(4, "an-id_with-all.its~chars", { expiresIn: 60 })).query].map(
+      (q) => q["X-Amz-Signature"],
+    );
+    signatures.push((await sign(3, "another-id", { expiresIn: 60 })).query["X-Amz-Signature"]);
+    expect(new Set(signatures).size).toBe(3);
+    // The same signature as the signer gives for that query by hand.
+    const { "X-Amz-Signature": signature, ...signed } = query;
+    expect(
+      await sigv4Signature({
+        method: "PUT",
+        path: "/files/users/alice/big file.bin",
+        query: signed as Record<string, string>,
+        headers: { host: "acc.r2.cloudflarestorage.com" },
+        payloadHash: "UNSIGNED-PAYLOAD",
+        date: "20300102T030405Z",
+        region: "auto",
+        service: "s3",
+        secretAccessKey: "secret",
+      }),
+    ).toBe(signature);
+    // An id with characters a query must escape is escaped once.
+    const odd = await sign(1, "a+b/c=d&e");
+    expect(odd.url.search).toContain("uploadId=a%2Bb%2Fc%3Dd%26e&");
+    expect(odd.query["uploadId"]).toBe("a+b/c=d&e");
+  });
+
+  it("signs content-length for a part of an exact size", async () => {
+    const sized = await parts(files.signPart("a", "id", 1, { size: 10 }));
+    expect(sized.query["X-Amz-SignedHeaders"]).toBe("content-length;host");
+    expect((sized.res as unknown as { headers: object }).headers).toEqual({});
+  });
+
   it("signs the download name into the query", async () => {
     const plain = await parts(files.signDownload("a"));
     const named = await parts(files.signDownload("a", { downloadName: "r.pdf" }));
@@ -115,7 +165,7 @@ describe("R2 signed URLs", () => {
   it("says when a credential is missing", async () => {
     for (const missing of ["accountId", "bucketName", "accessKeyId", "secretAccessKey"] as const) {
       const storage = r2Storage({} as R2Bucket, { ...signing, [missing]: undefined });
-      for (const res of [await storage.signUpload("a"), await storage.signDownload("a")]) {
+      for (const res of [await storage.signUpload("a"), await storage.signDownload("a"), await storage.signPart("a", "id", 1)]) {
         expect(!res.ok && res.error.kind).toBe("signing-not-configured");
       }
     }

@@ -2,10 +2,37 @@
 // tests/storage-adapters.test.ts and on R2 in tests/d1/r2.spec.ts.
 
 import { describe, it, expect } from "vitest";
-import type { FilePage, PutOpts, Storage, StorageErrorKind, StorageResult } from "../src/storage/storage.ts";
+import type {
+  FilePage,
+  PutOpts,
+  SignedUpload,
+  Storage,
+  StorageErrorKind,
+  StorageResult,
+  UploadPart,
+} from "../src/storage/storage.ts";
 
 /** A new, empty storage that can sign URLs. */
 export type MakeStorage = (opts?: { maxBytes?: number }) => Storage | Promise<Storage>;
+
+export type Parts = {
+  /**
+   * Send one part as a client would and give back the status and the `ETag`
+   * response header. `storage` is what `make` gave, and `to` holds the full key.
+   */
+  sendPart(
+    storage: Storage,
+    signed: SignedUpload,
+    to: { key: string; uploadId: string; part: number },
+    body: Uint8Array,
+  ): Promise<{ status: number; tag: string }>;
+  /**
+   * miniflare answers an upload id it never made, or one made for another key,
+   * with its internal error where the other adapters say `not-found`. What real
+   * R2 answers is not verified, so on miniflare both kinds pass.
+   */
+  miniflare?: boolean;
+};
 
 export function value<T>(res: StorageResult<T>): T {
   if (!res.ok) throw new Error(`${res.error.kind}: ${res.error.message}`);
@@ -62,7 +89,235 @@ export const BAD_KEYS: [string, string][] = [
   ["1,025 bytes of two-byte characters", "é".repeat(512) + "k"],
 ];
 
-export function storageContract(name: string, make: MakeStorage): void {
+const MIB = 1024 * 1024;
+const filled = (size: number, byte: number) => new Uint8Array(size).fill(byte);
+
+export function storageContract(name: string, make: MakeStorage, { sendPart, miniflare = false }: Parts): void {
+  describe(`${name}: uploads in parts`, () => {
+    /** Sign part `part` on `view`, whose keys start with `prefix` in `root`, and send it. */
+    async function send(
+      root: Storage,
+      view: Storage,
+      prefix: string,
+      key: string,
+      uploadId: string,
+      part: number,
+      body: Uint8Array | string,
+    ): Promise<UploadPart> {
+      const signed = value(await view.signPart(key, uploadId, part));
+      const data = typeof body === "string" ? bytes(body) : body;
+      const sent = await sendPart(root, signed, { key: prefix + key, uploadId, part }, data);
+      expect(sent.status).toBe(200);
+      return { part, tag: sent.tag };
+    }
+    const start = async (s: Storage, key: string, opts?: PutOpts) => value(await s.startUpload(key, opts)).uploadId;
+    /** No such upload. */
+    const gone = (res: StorageResult<unknown>, strict = !miniflare) =>
+      expect(strict ? ["not-found"] : ["not-found", "backend"]).toContain(kind(res));
+
+    it("joins three parts sent out of order and at once, and refuses uneven ones", async () => {
+      const root = await make();
+      const alice = root.scope("users/alice");
+      const metadata = { owner: "alice" };
+      const id = await start(alice, "big", { contentType: "video/mp4", metadata });
+      const sizes: Record<number, number> = { 1: 5 * MIB, 2: 5 * MIB, 3: 17, 4: 5 * MIB + 1, 5: 3 };
+      const sent = await Promise.all(
+        [3, 5, 1, 4, 2].map((part) => send(root, alice, "users/alice/", "big", id, part, filled(sizes[part]!, part))),
+      );
+      const pick = (...numbers: number[]) => numbers.map((n) => sent.find((p) => p.part === n)!);
+
+      // Nothing to see before the finish, and the parts are never files.
+      expect(kind(await alice.head("big"))).toBe("not-found");
+      expect(kind(await alice.get("big"))).toBe("not-found");
+      expect(await keysOf(root)).toEqual([]);
+
+      // Parts 1 and 4 differ in size, and neither is the last.
+      const uneven = await alice.finishUpload("big", id, pick(1, 4, 5));
+      expect(kind(uneven)).toBe("invalid");
+      expect(kind(await alice.head("big"))).toBe("not-found");
+
+      // The list may come in any order; parts left out are dropped.
+      const done = value(await alice.finishUpload("big", id, pick(3, 1, 2)));
+      expect(done).toEqual({ key: "big", size: 10 * MIB + 17, contentType: "video/mp4" });
+      expect(value(await alice.head("big"))).toEqual({ ...done, metadata });
+      const content = await value(await alice.get("big")).bytes();
+      expect(content.length).toBe(10 * MIB + 17);
+      const at = [0, 5 * MIB - 1, 5 * MIB, 10 * MIB - 1, 10 * MIB, 10 * MIB + 16].map((i) => content[i]);
+      expect(at).toEqual([1, 1, 2, 2, 3, 3]);
+      expect(value(await root.list()).items).toEqual([
+        { key: "users/alice/big", size: 10 * MIB + 17, contentType: "video/mp4" },
+      ]);
+    }, 60_000);
+
+    it("keeps the last send of a part, and replaces the file that was there", async () => {
+      const s = await make();
+      await s.put("a", "old", { contentType: "text/plain", metadata: { v: "1" } });
+      const id = await start(s, "a");
+      const first = await send(s, s, "", "a", id, 1, "first");
+      const second = await send(s, s, "", "a", id, 1, "second");
+      expect(first.tag).not.toBe(second.tag);
+      expect(kind(await s.finishUpload("a", id, [first]))).toBe("invalid");
+      expect(await value(await s.get("a")).text()).toBe("old");
+      expect(value(await s.finishUpload("a", id, [second]))).toEqual({ key: "a", size: 6 });
+      expect(await value(await s.get("a")).text()).toBe("second");
+      expect(value(await s.head("a"))).toEqual({ key: "a", size: 6, metadata: {} });
+    });
+
+    it("takes a tag as the ETag header gives it, with or without its quotes", async () => {
+      const s = await make();
+      for (const strip of [true, false]) {
+        const id = await start(s, "a");
+        const { tag } = await send(s, s, "", "a", id, 1, "x");
+        expect(tag).toMatch(/^".+"$/);
+        expect(kind(await s.finishUpload("a", id, [{ part: 1, tag: strip ? tag.slice(1, -1) : tag }]))).toBe("ok");
+      }
+    });
+
+    it("refuses a list of parts that does not match what was sent", async () => {
+      const s = await make();
+      const id = await start(s, "a");
+      const one = await send(s, s, "", "a", id, 1, "x");
+      const lists: unknown[] = [
+        [],
+        "nope",
+        undefined,
+        [one, { part: 2, tag: one.tag }], // never sent
+        [{ part: 1, tag: "another" }],
+        [one, one],
+        [{ part: 0, tag: one.tag }],
+        [{ part: 10_001, tag: one.tag }],
+        [{ part: 1.5, tag: one.tag }],
+        [{ part: "1", tag: one.tag }],
+        [{ part: 1, tag: "" }],
+        [{ part: 1, tag: "a b" }],
+        [{ part: 1, tag: 5 }],
+        [{ part: 1 }],
+        [null],
+        Array.from({ length: 10_001 }, () => one),
+      ];
+      for (const parts of lists) {
+        expect(kind(await s.finishUpload("a", id, parts as UploadPart[]))).toBe("invalid");
+      }
+      for (const part of [0, 10_001, 1.5, -1, NaN, "1" as unknown as number]) {
+        expect(kind(await s.signPart("a", id, part))).toBe("invalid");
+      }
+      expect(await keysOf(s)).toEqual([]);
+      // A refused finish leaves the upload as it was.
+      expect(kind(await s.finishUpload("a", id, [one]))).toBe("ok");
+    });
+
+    it("refuses a part before the last that is under 5 MiB", async () => {
+      const s = await make();
+      const id = await start(s, "a");
+      const parts = [await send(s, s, "", "a", id, 1, "small"), await send(s, s, "", "a", id, 2, "last")];
+      const res = await s.finishUpload("a", id, parts);
+      expect(kind(res)).toBe("invalid");
+      expect(!res.ok && res.error.message).toContain("5 MiB");
+      expect(await keysOf(s)).toEqual([]);
+      expect(kind(await s.cancelUpload("a", id))).toBe("ok");
+    });
+
+    it("refuses a total over maxBytes, and ends the upload", async () => {
+      const max = 5 * MIB + 10;
+      const s = await make({ maxBytes: max });
+      expect(kind(await s.signPart("a", "any", 1, { size: max + 1 }))).toBe("too-large");
+      const id = await start(s, "a");
+      const parts = [
+        await send(s, s, "", "a", id, 1, filled(5 * MIB, 1)),
+        await send(s, s, "", "a", id, 2, filled(11, 2)),
+      ];
+      expect(kind(await s.finishUpload("a", id, parts))).toBe("too-large");
+      expect(kind(await s.head("a"))).toBe("not-found");
+      expect(await keysOf(s)).toEqual([]);
+      gone(await s.finishUpload("a", id, [parts[0]!]), true);
+    }, 30_000);
+
+    it("finishes once, and cancels as often as asked", async () => {
+      const s = await make();
+      const id = await start(s, "a");
+      const parts = [await send(s, s, "", "a", id, 1, "x")];
+      expect(kind(await s.finishUpload("a", id, parts))).toBe("ok");
+      gone(await s.finishUpload("a", id, parts), true);
+      expect(kind(await s.cancelUpload("a", id))).toBe("ok");
+      expect(await value(await s.get("a")).text()).toBe("x");
+
+      const other = await start(s, "b");
+      const sent = [await send(s, s, "", "b", other, 1, "x")];
+      expect(await s.cancelUpload("b", other)).toEqual({ ok: true, value: undefined });
+      expect(kind(await s.cancelUpload("b", other))).toBe("ok");
+      gone(await s.finishUpload("b", other, sent), true);
+      // A part for an upload that is over finds nothing to join.
+      const signed = value(await s.signPart("b", other, 1));
+      expect((await sendPart(s, signed, { key: "b", uploadId: other, part: 1 }, bytes("x"))).status).toBe(404);
+      expect(await keysOf(s)).toEqual(["a"]);
+    });
+
+    it("knows no upload it did not start", async () => {
+      const s = await make();
+      const parts = [{ part: 1, tag: "x" }];
+      gone(await s.finishUpload("a", "nope", parts));
+      if (!miniflare) expect(kind(await s.cancelUpload("a", "nope"))).toBe("ok");
+      // An id of no possible shape never reaches the backend.
+      for (const id of ["", "a b", "é", "a\nb", "x".repeat(1025), 5 as unknown as string]) {
+        gone(await s.finishUpload("a", id, parts), true);
+        gone(await s.signPart("a", id, 1), true);
+        expect(kind(await s.cancelUpload("a", id))).toBe("ok");
+      }
+      expect(await keysOf(s)).toEqual([]);
+    });
+
+    it("keeps an upload to the key and the scope that started it", async () => {
+      const root = await make();
+      const alice = root.scope("users/alice");
+      const bob = root.scope("users/bob");
+      const id = await start(alice, "a");
+      const parts = [await send(root, alice, "users/alice/", "a", id, 1, "alice")];
+
+      for (const res of [
+        await bob.finishUpload("a", id, parts),
+        await alice.finishUpload("b", id, parts),
+        await root.finishUpload("users/bob/a", id, parts),
+        await root.finishUpload("a", id, parts),
+      ]) {
+        gone(res);
+      }
+      // Signing does not look the upload up, so the part itself is turned away.
+      const signed = value(await bob.signPart("a", id, 1));
+      const sent = await sendPart(root, signed, { key: "users/bob/a", uploadId: id, part: 1 }, bytes("bob"));
+      expect(sent.status).toBe(404);
+      // Cancelling from elsewhere cancels nothing.
+      await bob.cancelUpload("a", id);
+      await root.cancelUpload("a", id);
+
+      expect(value(await alice.finishUpload("a", id, parts))).toEqual({ key: "a", size: 5 });
+      expect(await value(await alice.get("a")).text()).toBe("alice");
+      expect(await keysOf(root)).toEqual(["users/alice/a"]);
+    });
+
+    it("signs a part for the key in its scope, and checks what it is asked", async () => {
+      const s = (await make({ maxBytes: 100 })).scope("users/alice");
+      const before = Math.floor(Date.now() / 1000) * 1000;
+      const signed = value(await s.signPart("a b.bin", "an-upload-id", 7));
+      expect([signed.method, signed.headers]).toEqual(["PUT", {}]);
+      expect(new URL(signed.url).pathname).toContain("/users/alice/a%20b.bin");
+      const lasts = Date.parse(signed.expiresAt) - before;
+      expect(lasts >= 900_000 && lasts < 930_000).toBe(true);
+      for (const expiresIn of [0, -1, 1.5, 604_801]) {
+        expect(kind(await s.signPart("a", "an-upload-id", 1, { expiresIn }))).toBe("invalid");
+      }
+      for (const size of [-1, 1.5, NaN]) expect(kind(await s.signPart("a", "an-upload-id", 1, { size }))).toBe("invalid");
+      expect(kind(await s.signPart("a", "an-upload-id", 1, { size: 100 }))).toBe("ok");
+      expect(kind(await s.signPart("a", "an-upload-id", 1, { size: 101 }))).toBe("too-large");
+    });
+
+    it("checks the content type and metadata of an upload as put does", async () => {
+      const s = await make();
+      for (const opts of [{ contentType: "a\r\nx: y" }, { metadata: { Owner: "x" } }, { metadata: { a: "x".repeat(2048) } }]) {
+        expect(kind(await s.startUpload("a", opts))).toBe("invalid");
+      }
+    });
+  });
+
   describe(`${name}: the storage contract`, () => {
     it("reads back every kind of body", async () => {
       const s = await make();
@@ -292,6 +547,10 @@ export function storageContract(name: string, make: MakeStorage): void {
         await s.delete(key),
         await s.signUpload(key),
         await s.signDownload(key),
+        await s.startUpload(key),
+        await s.signPart(key, "an-upload-id", 1),
+        await s.finishUpload(key, "an-upload-id", [{ part: 1, tag: "x" }]),
+        await s.cancelUpload(key, "an-upload-id"),
       ]) {
         expect(kind(res)).toBe("invalid-key");
       }
