@@ -15,7 +15,17 @@ import type { AsyncLocalStorage } from "node:async_hooks";
 import { TransactionError } from "./errors.ts";
 
 type Flag = { open: boolean; misused?: TransactionError };
-type Storage = AsyncLocalStorage<Flag>;
+/** The blocks around the running code, innermost first. */
+type Frame = { marker: BlockMarker; flag: Flag; outer: Frame | undefined };
+type Storage = AsyncLocalStorage<Frame>;
+
+/**
+ * One storage for every database: Node does work on each promise for every
+ * storage that has been used, so one per database would slow a process down as
+ * it opens more of them.
+ */
+let loading: Promise<Storage | null> | undefined;
+let storage: Storage | null = null;
 
 export type BlockMarker = {
   run: <T>(block: () => Promise<T>) => Promise<T>;
@@ -49,15 +59,13 @@ async function loadStorage(): Promise<Storage | null> {
 }
 
 function createMarker(): BlockMarker {
-  let loading: Promise<Storage | null> | undefined;
-  let storage: Storage | null = null;
-  return {
+  const marker: BlockMarker = {
     async run(block) {
       storage = await (loading ??= loadStorage());
       if (!storage) return block();
       const flag: Flag = { open: true };
       try {
-        const value = await storage.run(flag, block);
+        const value = await storage.run({ marker, flag, outer: storage.getStore() }, block);
         if (flag.misused) throw flag.misused;
         return value;
       } finally {
@@ -66,7 +74,9 @@ function createMarker(): BlockMarker {
       }
     },
     refuseInside() {
-      const flag = storage?.getStore();
+      let frame = storage?.getStore();
+      while (frame && frame.marker !== marker) frame = frame.outer;
+      const flag = frame?.flag;
       if (!flag?.open) return undefined;
       const error = new TransactionError(
         "call on the outer store inside a transaction: use `tx` (in a hook, `ctx.store`)",
@@ -77,4 +87,5 @@ function createMarker(): BlockMarker {
       return refused;
     },
   };
+  return marker;
 }
