@@ -4,7 +4,7 @@
 
 ### Docs
 
-- `llms.txt` teaches one manifest per feature (Drizzle table, then `fieldsFrom`) as the way to declare an entity, and its test writes the migration with `drizzle-kit` and runs the store on it.
+- `llms.txt` teaches one manifest per feature (Drizzle table, then `fieldsFrom`) as the way to declare an entity, and its test writes the migration with `drizzle-kit` and runs the store on it. Its row types now come from `DbOf<typeof cfg>` alone.
 
 ### Security
 
@@ -21,6 +21,7 @@
 
 ### Added
 
+- `fieldsFrom(table)` is typed: an entity built from a Drizzle table has the same row types as one with hand-written fields, in `DbOf`, `createStore`, `testStore`, `seed` and the typed client. `create` may leave out nullable columns and ones with `.default(...)`, and a field written after the spread overrides the column in the types too. No hand-written `DB` type or `InferSelectModel` is needed. A table with a json, bigint, blob or custom column no longer compiles (it threw before, and still does). To upgrade: replace a hand-written `DB` type with `DbOf<typeof cfg>`; an old one keeps working.
 - `aerie/storage`: one storage contract (`put`, `get`, `head`, `list`, `delete`, `signUpload`, `signDownload`, `scope`) with adapters for memory, disk (`aerie/storage/fs`) and R2 (`aerie/storage/r2`), and `storageHandler` to serve the signed URLs of memory and disk. It does not import the database side. The same test suite runs on all three.
 - Storage takes large files in parts: `startUpload`, `signPart`, `finishUpload` and `cancelUpload`, with the same behaviour on memory, disk and R2. Each part goes to its own signed URL and can be sent again alone, and the file appears only at the finish. `storageHandler` serves the part URLs of memory and disk. On R2 the upload is made through the binding and the parts go to presigned `UploadPart` URLs: tested in miniflare and by the structure of the URL, not yet on real R2. With `maxBytes`, one upload never holds more than that on memory and disk, and on R2 a finish over the limit is refused before the parts are joined when the signing values are set, so the file that was there stays. See "Large files in parts" in the README.
 - `aerie/db`, a second name for the package root.

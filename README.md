@@ -587,6 +587,10 @@ Any other database error is thrown by the store, and a route answers 500 without
 
 `fieldsFrom(table)` carries `notNull`, defaults and a column's `.unique()` over from Drizzle. A nullable column is `required: false`. A column with an SQL default is left to the database, so the row returned by `create` does not include it. `$defaultFn` runs only in Drizzle's own inserts, so such a column stays required when it is `notNull`.
 
+The fields are typed, so an entity declared with `fieldsFrom(table)` has the row types of one with hand-written fields: `DbOf<typeof cfg>`, the store, `testStore` and the typed client all follow the table, and we write no row type by hand. A text column is `string`, any number column `number` (stored as a whole number), `mode: "boolean"` is `boolean`, and a timestamp mode is an ISO 8601 string. `create` may leave out nullable columns and ones with `.default(...)`. A field written after the spread (`{ ...fieldsFrom(table), dueAt: { type: "datetime", required: false } }`) wins, in the types too. A json, bigint, blob or custom column does not compile, and throws.
+
+Three places where the types and the store differ. A column with an SQL default is typed as set, and the row `create` returns leaves it out. `$onUpdate`, and an integer primary key not named `id`, look like `.default(...)` to the types, so `create` compiles without them and the store answers `invalid`. Drizzle's `enum` and `$type` are not checked by the store, so those columns are plain `string` or `number`.
+
 ## Use it without HTTP
 
 The engine is a store you call as plain functions. The CRUD routes are a thin adapter on top of it, so both doors share the same config, validation, relation checks and hooks.
@@ -766,7 +770,7 @@ export const posts = sqliteTable("posts", {
 export const cfg = {
   entities: {
     posts: {
-      fields: fieldsFrom(posts),                    // ← derived, not duplicated
+      fields: fieldsFrom(posts),                    // ← derived and typed, not duplicated
       policies: { /* ... */ },
       relations: { /* ... */ },
     },
@@ -785,7 +789,7 @@ For an app split into features, we keep each table beside its entity in one mani
 
 ## Status
 
-699 tests pass on Node and 575 on Bun. On a local D1 and R2, 490 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
+714 tests pass on Node and 575 on Bun. On a local D1 and R2, 490 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL
@@ -799,7 +803,7 @@ For an app split into features, we keep each table beside its entity in one mani
 - Test kit — `testStore` and `seed` in `aerie/testing`; a one-page reference in `llms.txt`
 - In-process store — `createStore<DB>()` runs the same engine without HTTP; CRUD routes optional via `buildApp(cfg, platform, { crud: false })`
 - D1 adapter (Workers), better-sqlite3 adapter (Node), bun:sqlite adapter (Bun)
-- Drizzle bridge — `fieldsFrom(table)` derives aerie fields from a Drizzle schema; migrations via `drizzle-kit`
+- Drizzle bridge — `fieldsFrom(table)` derives typed aerie fields, and so the row types, from a Drizzle schema; migrations via `drizzle-kit`
 
 Not production-ready. Known gaps: computed fields (function-based read-only columns), OpenAPI export, multi-tenant patterns, soft-delete sugar, Postgres/MySQL platform adapters (Kysely supports them — just need wiring).
 

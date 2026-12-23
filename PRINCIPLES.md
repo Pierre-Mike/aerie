@@ -79,11 +79,11 @@ export const orders = defineEntity("orders", {
 });
 ```
 
-Drizzle comes first. The manifest is a thin aerie layer around a Drizzle table, so column types, indexes and defaults stay Drizzle's. We don't generate tables. `drizzle-kit` reads them from the manifests to write migrations (its `schema` option accepts a glob), and aerie doesn't run them. Tables are declared in manifests and nowhere else.
+Drizzle comes first. The manifest is a thin aerie layer around a Drizzle table, so column types, indexes and defaults stay Drizzle's. `fieldsFrom` is typed, so the row types come from the table as well: `DbOf<typeof cfg>` is the whole database type, and we write no row type by hand. We don't generate tables. `drizzle-kit` reads them from the manifests to write migrations (its `schema` option accepts a glob), and aerie doesn't run them. Tables are declared in manifests and nowhere else.
 
 aerie is the platform: it owns the connection, the policy engine and the rules. Each slice owns its tables. When two slices need the same data, one of them owns it and the other goes through that slice's interface, never its tables. No shared database slice sits in the path of every change. `defineConfig` from `aerie` gathers the entities we pass to it.
 
-Not built yet: gathering manifests automatically; checks that tables live only in manifests, that a slice stays out of another's tables, and that the table name and column keys match what aerie reads and writes; row types from `fieldsFrom` (we use Drizzle's `InferSelectModel`).
+Not built yet: gathering manifests automatically; checks that tables live only in manifests, that a slice stays out of another's tables, and that the table name and column keys match what aerie reads and writes.
 
 ## Before adding to a module
 
