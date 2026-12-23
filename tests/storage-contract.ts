@@ -119,8 +119,17 @@ export function storageContract(name: string, make: MakeStorage): void {
       const refused: PutOpts[] = [
         { contentType: "" },
         { contentType: "a\r\nx: y" },
+        // A header could not carry these back, so no adapter takes them.
+        { contentType: " " },
+        { contentType: "текст/plain" },
+        { contentType: "text/plain\u2028" },
         { metadata: { a: "b\n" } },
         { metadata: { "": "b" } },
+        // Names are lower-case ASCII, so backends that fold or encode names cannot differ.
+        { metadata: { Owner: "x" } },
+        { metadata: { "é": "x" } },
+        { metadata: { "a b": "x" } },
+        { metadata: { "a:b": "x" } },
         { metadata: { a: 1 as unknown as string } },
         { metadata: { a: "x".repeat(2048) } },
       ];
@@ -292,12 +301,26 @@ export function storageContract(name: string, make: MakeStorage): void {
 
     it("takes ordinary characters as they are, and decodes nothing", async () => {
       const s = await make();
-      const keys = ["%2e%2e", "%2e%2e/x", "..a", "a..", ".env", "a b?c#d&e=f+g", "k".repeat(1024)];
+      // The last three look like "..", "../" and "a/b" and are none of them.
+      const keys = ["%2e%2e", "%2e%2e/x", "%252e", "..a", "a..", "...", ".env", "a b?c#d&e=f+g;h", "k".repeat(1024)];
+      keys.push("\u2025", "\uff0e\uff0e/x", "a\uff0fb");
       for (const key of keys) {
         expect(kind(await s.put(key, key))).toBe("ok");
         expect(await value(await s.get(key)).text()).toBe(key);
       }
       expect((await keysOf(s)).sort()).toEqual([...keys].sort());
+    });
+
+    it("keeps two Unicode forms of one name as two files", async () => {
+      const s = await make();
+      const [composed, decomposed] = ["caf\u00e9", "cafe\u0301"];
+      await s.put(composed, "one");
+      expect(kind(await s.head(decomposed))).toBe("not-found");
+      await s.put(decomposed, "two");
+      expect(await value(await s.get(composed)).text()).toBe("one");
+      expect(await value(await s.get(decomposed)).text()).toBe("two");
+      expect(await keysOf(s)).toEqual([decomposed, composed]);
+      expect(await keysOf(s.scope(composed))).toEqual([]);
     });
 
     it("checks list prefixes by the same rules", async () => {
@@ -332,6 +355,10 @@ export function storageContract(name: string, make: MakeStorage): void {
       expect(await value(await s.get("users/bob/c")).text()).toBe("bob");
       expect(kind(await alice.list({ prefix: "../" }))).toBe("invalid-key");
       expect(value(await alice.list({ prefix: "users" })).items).toEqual([]);
+      // The end of a prefix is not a segment, so ".." there is two characters, not the parent.
+      for (const prefix of ["..", ".", "a/..", "\u2025"]) {
+        expect(value(await alice.list({ prefix })).items).toEqual([]);
+      }
       // A cursor from the whole storage moves within the scope and shows nothing outside it.
       const outside = value(await s.list({ limit: 1 })).nextCursor;
       expect(value(await alice.list({ cursor: outside })).items.every((i) => ["a", "new"].includes(i.key))).toBe(true);
@@ -372,6 +399,7 @@ export function storageContract(name: string, make: MakeStorage): void {
         expect(kind(await s.signDownload("a", { expiresIn }))).toBe("invalid");
       }
       expect(kind(await s.signUpload("a", { contentType: "a\nb" }))).toBe("invalid");
+      expect(kind(await s.signUpload("a", { contentType: "текст/plain" }))).toBe("invalid");
       expect(kind(await s.signUpload("a", { size: -1 }))).toBe("invalid");
       expect(kind(await s.signUpload("a", { maxBytes: 1.5 }))).toBe("invalid");
       expect(kind(await s.signDownload("a", { downloadName: "a\nb" }))).toBe("invalid");

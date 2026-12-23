@@ -4,7 +4,7 @@
 
 import { afterAll, describe, it, expect } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryStorage, storageHandler, type Storage } from "../src/storage/index.ts";
@@ -204,6 +204,115 @@ describe.each(locals)("signed URLs on %s", (_name, make) => {
     }
   });
 
+  it("reads the key from the path once, and the first of a repeated parameter", async () => {
+    const { files, serve } = setup();
+    await files.put("b", "parent");
+    await files.put("ab/x", "neighbour");
+    const a = files.scope("a");
+    const up = value(await a.signUpload("x", { maxBytes: 3 }));
+    const query = new URL(up.url).search;
+    const at = (path: string) => put(`http://app.test${path}${query}`, "new");
+    // Paths that would be another key if the URL were decoded twice, or not at all.
+    for (const path of ["/_storage/a/%2e%2e/b", "/_storage/a/%252e%252e/b", "/_storage/a/../b", "/_storage/ab/x"]) {
+      expect(await status(serve, at(path))).toBe(403);
+    }
+    for (const path of ["/_storage/a//x", "/_storage/a/x/", "/_storage//a/x", "/_storage/a/x%00", "/_storagea/x"]) {
+      expect(await status(serve, at(path))).toBe(403);
+    }
+    expect(await stored(files)).toEqual(["ab/x", "b"]);
+    // Another spelling of the signed key is the signed key, and nothing more.
+    expect(await status(serve, at("/_storage/a%2Fx"))).toBe(200);
+    expect(await stored(files)).toEqual(["a/x", "ab/x", "b"]);
+    // A parameter given twice counts once, as signed: the limit stays 3.
+    for (const extra of ["&max=999", "&expires=9999999999", "&method=GET"]) {
+      expect(await status(serve, put(up.url + extra, "123456"))).toBe(413);
+      expect(await status(serve, put(up.url.replace("?", `?${extra.slice(1)}&`), "123"))).toBe(403);
+    }
+    // A key that holds what a URL would decode comes back as it went in.
+    const odd = "%2e%2e%2f/%252e/a+b;c";
+    const signed = value(await files.signUpload(odd));
+    expect(await status(serve, put(signed.url, "odd"))).toBe(200);
+    expect(await (await serve(new Request(value(await files.signDownload(odd)).url))).text()).toBe("odd");
+    expect(await value(await files.get(odd)).text()).toBe("odd");
+  });
+
+  it("refuses every other method and an expiry that is not a plain number", async () => {
+    const { files, serve } = setup();
+    await files.put("a", "first");
+    const up = value(await files.signUpload("a"));
+    const down = value(await files.signDownload("a"));
+    for (const method of ["HEAD", "POST", "DELETE", "PATCH", "OPTIONS"]) {
+      expect(await status(serve, new Request(up.url, { method }))).toBe(403);
+      expect(await status(serve, new Request(down.url, { method }))).toBe(403);
+    }
+    for (const expires of ["-1", "1e99", "0x7fffffff", " 9999999999", "1.5", "", "NaN", "Infinity", "9".repeat(20)]) {
+      const url = new URL(down.url);
+      url.searchParams.set("expires", expires);
+      expect(await status(serve, new Request(url))).toBe(403);
+    }
+    expect(await value(await files.get("a")).text()).toBe("first");
+  });
+
+  it("does not let a value move from one signed field to another", async () => {
+    const { files, serve } = setup();
+    const sized = new URL(value(await files.signUpload("a", { size: 7 })).url);
+    // The same digits as a limit and not a size: another URL, so another signature.
+    sized.searchParams.set("max", sized.searchParams.get("size")!);
+    sized.searchParams.delete("size");
+    expect(await status(serve, put(sized.href, "1"))).toBe(403);
+    // A key that ends as the next field would begin.
+    const typed = value(await files.signUpload("a", { contentType: "b" }));
+    const moved = typed.url.replace("/_storage/a?", `/_storage/${encodeURIComponent('a","b')}?`).replace("&ct=b", "");
+    expect(await status(serve, put(moved, "1"))).toBe(403);
+    expect(await stored(files)).toEqual([]);
+  });
+
+  it("stops reading a slow body once it is over the limit, and takes an empty one", async () => {
+    const { files, serve } = setup();
+    const up = value(await files.signUpload("a", { maxBytes: 3 }));
+    let pulls = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        pulls++;
+        await new Promise((done) => setTimeout(done, 1));
+        controller.enqueue(new Uint8Array(2));
+      },
+    });
+    expect(await status(serve, put(up.url, endless))).toBe(413);
+    expect(pulls).toBeLessThan(5);
+    expect(await stored(files)).toEqual([]);
+    expect(await status(serve, new Request(up.url, { method: "PUT" }))).toBe(200);
+    expect(value(await files.head("a")).size).toBe(0);
+  });
+
+  it("serves uploaded HTML so that it cannot run as a page of the app", async () => {
+    const { files, serve } = setup();
+    const up = value(await files.signUpload("page"));
+    expect(await status(serve, put(up.url, "<script>alert(1)</script>", { "content-type": "text/html" }))).toBe(200);
+    const res = await serve(new Request(value(await files.signDownload("page")).url));
+    expect(res.headers.get("content-type")).toBe("text/html");
+    expect(res.headers.get("content-security-policy")).toBe("sandbox");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    // A name cannot break out of its header.
+    const named = value(await files.signDownload("page", { downloadName: 'x"; filename="evil.html' }));
+    expect((await serve(new Request(named.url))).headers.get("content-disposition")).toBe(
+      `attachment; filename="x_; filename=_evil.html"; filename*=UTF-8''x%22%3B%20filename%3D%22evil.html`,
+    );
+    for (const downloadName of ["a\r\nset-cookie: x=1", "a\nb", "a\0"]) {
+      expect((await files.signDownload("page", { downloadName })).ok).toBe(false);
+    }
+  });
+
+  it("gives a scope no way to the storage around it", async () => {
+    const { files } = setup();
+    const scope = files.scope("users/alice") as unknown as Record<string | symbol, unknown>;
+    expect(Reflect.ownKeys(scope).filter((name) => typeof name === "symbol")).toEqual([]);
+    expect(scope[Symbol.for("aerie.storage")]).toBeUndefined();
+    expect(Object.values(scope).every((member) => typeof member === "function")).toBe(true);
+    // The handler still serves what a scope signed.
+    expect(() => storageHandler(files.scope("users/alice"))).not.toThrow();
+  });
+
   it("takes exactly the signed size", async () => {
     const { files, serve } = setup();
     const up = value(await files.signUpload("a", { size: 4 }));
@@ -234,6 +343,20 @@ describe("signing setup", () => {
       expect((await files.put("a", "x")).ok).toBe(true);
     }
     expect(() => fsStorage(folder(), { baseUrl: BASE, secret: "short" })).toThrow("16 characters");
+    expect(() => fsStorage(folder(), { baseUrl: BASE, secret: "" })).toThrow("16 characters");
+  });
+
+  it("memory refuses a short secret when it is made, not at the first signature", () => {
+    expect(() => memoryStorage({ secret: "short" })).toThrow("16 characters");
+    expect(() => memoryStorage({ secret: "" })).toThrow("16 characters");
+  });
+
+  it("gives each memory storage its own secret", async () => {
+    const [one, two] = [memoryStorage(), memoryStorage()];
+    const up = value(await one.signUpload("a"));
+    const send = () => new Request(up.url, { method: "PUT", body: "x" });
+    expect((await storageHandler(two)(send())).status).toBe(403);
+    expect((await storageHandler(one)(send())).status).toBe(200);
   });
 
   it("refuses a maxBytes that is not a size", () => {
@@ -267,6 +390,69 @@ describe("disk", () => {
       contentType: "text/plain",
       metadata: { m: "1" },
     });
+  });
+
+  it.skipIf(process.platform === "win32")("makes files only their owner can read", async () => {
+    const root = join(folder(), "made");
+    await fsStorage(root).put("a", "x");
+    expect(statSync(root).mode & 0o777).toBe(0o700);
+    expect(readdirSync(root).map((file) => statSync(join(root, file)).mode & 0o777)).toEqual([0o600, 0o600]);
+  });
+
+  it("stays whole under writes and deletes of one key at once", async () => {
+    const root = folder();
+    const files = fsStorage(root);
+    for (let round = 0; round < 10; round++) {
+      const work = Array.from({ length: 12 }, (_, i) =>
+        i % 4 === 3 ? files.delete("k") : files.put("k", String(i % 10).repeat(1000 + i)),
+      );
+      expect((await Promise.all(work)).every((res) => res.ok)).toBe(true);
+      const info = await files.head("k");
+      // Either no file and nothing on disk, or one whole file from one writer.
+      expect(readdirSync(root).length).toBe(info.ok ? 2 : 0);
+      if (!info.ok) continue;
+      const text = await value(await files.get("k")).text();
+      expect([text.length, new Set(text).size]).toEqual([info.value.size, 1]);
+    }
+  });
+
+  it("keeps a record whole whatever the key, content type and metadata hold", async () => {
+    const files = fsStorage(folder());
+    const key = 'a","key":"b';
+    const opts = { contentType: 'x"}{"key":"c', metadata: { note: '","data":"../../etc/passwd' } };
+    await files.put(key, "x", opts);
+    expect(value(await files.head(key))).toEqual({ key, size: 1, ...opts });
+    expect(value(await files.list()).items).toEqual([{ key, size: 1, contentType: opts.contentType }]);
+    for (const other of ["b", "c", "a"]) expect((await files.head(other)).ok).toBe(false);
+  });
+
+  it("does not list or serve a file it did not finish", async () => {
+    const root = folder();
+    const files = fsStorage(root);
+    await files.put("a", "x");
+    // What a crash between writing and renaming leaves behind.
+    writeFileSync(join(root, "11111111-1111-4111-8111-111111111111.tmp"), JSON.stringify({ key: "ghost", size: 1 }));
+    writeFileSync(join(root, `${hash("ghost")}.11111111-1111-4111-8111-111111111111.data`), "partial");
+    expect(value(await files.list()).items).toEqual([{ key: "a", size: 1 }]);
+    expect((await files.get("ghost")).ok).toBe(false);
+  });
+
+  it("fails a read whose file was replaced, and never mixes two contents", async () => {
+    const files = fsStorage(folder());
+    await files.put("k", new Uint8Array(1_000_000).fill(65));
+    const reader = value(await files.get("k")).stream().getReader();
+    const seen = [(await reader.read()).value!];
+    await files.put("k", new Uint8Array(1_000_000).fill(66));
+    const rest = (async () => {
+      for (;;) {
+        const { done, value: chunk } = await reader.read();
+        if (done) return;
+        seen.push(chunk);
+      }
+    })();
+    await expect(rest).rejects.toThrow();
+    expect(seen.every((chunk) => chunk.every((byte) => byte === 65))).toBe(true);
+    expect((await value(await files.get("k")).bytes()).every((byte) => byte === 66)).toBe(true);
   });
 
   it("leaves nothing behind after a failed or repeated write", async () => {

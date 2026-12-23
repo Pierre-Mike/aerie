@@ -1,6 +1,6 @@
 // Files in memory, for tests and local development. No `node:` imports.
 
-import { localSigner, type LocalSigningOpts } from "./signed.ts";
+import { checkSecret, localSigner, type LocalSigningOpts } from "./signed.ts";
 import {
   collect,
   compareKeys,
@@ -17,6 +17,7 @@ export type MemoryStorageOpts = StorageOpts & LocalSigningOpts;
 export function memoryStorage(opts: MemoryStorageOpts = {}): Storage {
   const files = new Map<string, { info: FileInfo; bytes: Uint8Array }>();
   const copy = (info: FileInfo): FileInfo => ({ ...info, metadata: { ...info.metadata } });
+  checkSecret(opts.secret); // now, not at the first signature
   let secret = opts.secret;
   // Made on the first use: Workers forbid random values while a module loads.
   let inner: ReturnType<typeof localSigner> = null;

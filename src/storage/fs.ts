@@ -5,7 +5,8 @@
 // differ only in case stay apart on any disk. `<hash>.json` holds the key,
 // content type and metadata, and names the data file next to it. Both are
 // written to a new file first and renamed into place. Symlinks in the folder are
-// not followed.
+// not followed. Files are made for their owner only (0600, and 0700 for a folder
+// this makes), since they hold what users uploaded.
 //
 // `list` reads every record, so this adapter is for development and small
 // installs.
@@ -36,7 +37,7 @@ const remove = (path: string) =>
 
 /** Signed URLs need `baseUrl` and `secret`, and `storageHandler` mounted at `baseUrl`. */
 export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
-  mkdirSync(rootDir, { recursive: true });
+  mkdirSync(rootDir, { recursive: true, mode: 0o700 });
   const nameOf = (key: string) => createHash("sha256").update(key).digest("hex");
   const openRead = (file: string) => open(join(rootDir, file), constants.O_RDONLY | NOFOLLOW);
 
@@ -62,7 +63,7 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
 
   /** Write a new file through `fill`, or leave nothing behind. */
   async function create(path: string, fill: (handle: FileHandle) => Promise<void>): Promise<void> {
-    const handle = await open(path, "wx");
+    const handle = await open(path, "wx", 0o600);
     try {
       await fill(handle);
       await handle.close();

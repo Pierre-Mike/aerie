@@ -6,10 +6,9 @@
 //   app.all("/_storage/*", (c) => serve(c.req.raw));
 
 import {
-  INTERNALS,
   contentDisposition,
+  internalsOf,
   limited,
-  type Internals,
   type Signer,
   type Storage,
   type StorageErrorKind,
@@ -41,9 +40,14 @@ export type LocalSigner = Signer & {
 
 const utf8 = new TextEncoder();
 
+/** Throws for a secret too short to sign with. None at all is fine here. */
+export function checkSecret(secret: string | undefined): void {
+  if (secret !== undefined && secret.length < 16) throw new Error("the storage secret must be at least 16 characters");
+}
+
 export function localSigner({ baseUrl, secret, now = Date.now }: LocalSigningOpts): LocalSigner | null {
+  checkSecret(secret);
   if (baseUrl === undefined || secret === undefined) return null;
-  if (secret.length < 16) throw new Error("the storage secret must be at least 16 characters");
   const base = baseUrl.replace(/\/+$/, "");
   const basePath = new URL(`${base}/`, "http://local").pathname;
   let imported: ReturnType<typeof crypto.subtle.importKey> | undefined;
@@ -153,7 +157,7 @@ const refuse = (status: number, error: string) =>
  * serves its own, and `fsStorage` needs `baseUrl` and `secret`).
  */
 export function storageHandler(storage: Storage): (request: Request) => Promise<Response> {
-  const internals = (storage as Storage & { [INTERNALS]?: Internals })[INTERNALS];
+  const internals = internalsOf(storage);
   const signer = internals?.signer as LocalSigner | null | undefined;
   if (!internals || !signer || !("verify" in signer)) {
     throw new Error("storageHandler needs a memoryStorage, or an fsStorage with a baseUrl and a secret");

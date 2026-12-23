@@ -92,6 +92,26 @@ describe("R2 signed URLs", () => {
     expect(named.query["X-Amz-Signature"]).not.toBe(plain.query["X-Amz-Signature"]);
   });
 
+  it("encodes each part of the key once and keeps the slashes", async () => {
+    const key = "a b/c+d/é😀/~-_.!*'()/%2F?#&=;,@:$";
+    const { url } = await parts(files.signDownload(key));
+    expect(url.pathname).toBe(
+      "/files/users/alice/a%20b/c%2Bd/%C3%A9%F0%9F%98%80/~-_.%21%2A%27%28%29/%252F%3F%23%26%3D%3B%2C%40%3A%24",
+    );
+    expect(decodeURIComponent(url.pathname)).toBe(`/files/users/alice/${key}`);
+  });
+
+  it("never puts the secret in a URL, and signs for 7 days at most", async () => {
+    const storage = r2Storage({} as R2Bucket, { ...signing, secretAccessKey: "kept-out-of-every-url" });
+    const week = await storage.signDownload("a", { expiresIn: 604_800, downloadName: "a.txt" });
+    const up = await storage.signUpload("a", { contentType: "text/plain", size: 1 });
+    for (const res of [week, up]) expect(res.ok && res.value.url.includes("kept-out-of-every-url")).toBe(false);
+    expect(week.ok && new URL(week.value.url).searchParams.get("X-Amz-Expires")).toBe("604800");
+    const longer = await storage.signDownload("a", { expiresIn: 604_801 });
+    expect(!longer.ok && longer.error.kind).toBe("invalid");
+    expect(JSON.stringify(longer)).not.toContain("kept-out-of-every-url");
+  });
+
   it("says when a credential is missing", async () => {
     for (const missing of ["accountId", "bucketName", "accessKeyId", "secretAccessKey"] as const) {
       const storage = r2Storage({} as R2Bucket, { ...signing, [missing]: undefined });

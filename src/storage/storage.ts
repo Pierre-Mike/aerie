@@ -29,7 +29,7 @@ export type PutBody = Uint8Array | ArrayBuffer | ReadableStream<Uint8Array> | Bl
 
 export type PutOpts = {
   contentType?: string | undefined;
-  /** Small string pairs kept with the file, 2,048 bytes in all. */
+  /** Small string pairs kept with the file, 2,048 bytes in all. Names: a-z, 0-9, "-" and "_". */
   metadata?: Record<string, string> | undefined;
 };
 
@@ -134,6 +134,11 @@ const LONE_SURROGATE = /\p{Surrogate}/u; // would be stored as U+FFFD, so two ke
 
 const textProblem = (text: string): string | null =>
   CONTROL.test(text) ? "control characters" : LONE_SURROGATE.test(text) ? "unpaired surrogates" : null;
+
+// What an HTTP header can carry, so every adapter can serve it back.
+const CONTENT_TYPE = /^[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?$/;
+// Lower-case ASCII, as R2's S3 API would give the names back.
+const METADATA_NAME = /^[a-z0-9_-]+$/;
 
 /**
  * Why `key` is not allowed, or null. A list `prefix` may stop inside a segment,
@@ -265,7 +270,8 @@ const notConfigured = () =>
     "this storage cannot sign URLs: give fsStorage a baseUrl and a secret, or r2Storage its four R2 S3 values",
   );
 const badExpiry = () => err("invalid", `expiresIn: expected a whole number of seconds from 1 to ${MAX_EXPIRES}`);
-const badContentType = () => err("invalid", "contentType must be text without control characters");
+const badContentType = () =>
+  err("invalid", "contentType must be visible ASCII, such as 'image/png': fix it, or leave it out");
 const tooLarge = (max: number) => err("too-large", `the body is over ${max} bytes: send a smaller file`);
 const badKey = (problem: string) => err("invalid-key", `invalid key: ${problem}: change the key`);
 const failed = (error: unknown) =>
@@ -274,9 +280,13 @@ const failed = (error: unknown) =>
     `storage backend failed: ${error instanceof Error ? error.message : String(error)}: try again, and check the disk or bucket`,
   );
 
-/** Set on every storage, for `storageHandler`: the unscoped storage and its signer. */
-export const INTERNALS: unique symbol = Symbol.for("aerie.storage") as never;
+/**
+ * For `storageHandler`: the unscoped storage and its signer. Kept beside the
+ * storage and not on it, so code that holds a scope has no way to the rest.
+ */
 export type Internals = { root: Storage; signer: Signer | null };
+const internals = new WeakMap<Storage, Internals>();
+export const internalsOf = (storage: Storage): Internals | undefined => internals.get(storage);
 
 export function createStorage(backend: Backend, signer: Signer | null, opts: StorageOpts = {}): Storage {
   const maxBytes = opts.maxBytes;
@@ -302,12 +312,15 @@ export function createStorage(backend: Backend, signer: Signer | null, opts: Sto
       put: (key, body, put = {}) =>
         on(key, async (at) => {
           const contentType = put.contentType ?? (body instanceof Blob && body.type ? body.type : undefined);
-          if (contentType !== undefined && (contentType === "" || textProblem(contentType))) return badContentType();
+          if (contentType !== undefined && !CONTENT_TYPE.test(contentType)) return badContentType();
           const metadata = put.metadata ?? {};
           let metadataBytes = 0;
           for (const [name, value] of Object.entries(metadata)) {
-            if (typeof value !== "string" || name === "" || textProblem(name) || textProblem(value)) {
-              return err("invalid", "metadata must be named strings without control characters");
+            if (typeof value !== "string" || !METADATA_NAME.test(name) || textProblem(value)) {
+              return err(
+                "invalid",
+                "metadata: names take a-z, 0-9, '-' and '_', and values are strings without control characters",
+              );
             }
             metadataBytes += utf8.encode(name).length + utf8.encode(value).length;
           }
@@ -378,7 +391,7 @@ export function createStorage(backend: Backend, signer: Signer | null, opts: Sto
         on(key, async (at) => {
           if (!signer) return notConfigured();
           if (!whole(expiresIn, 1, MAX_EXPIRES)) return badExpiry();
-          if (contentType !== undefined && (contentType === "" || textProblem(contentType))) return badContentType();
+          if (contentType !== undefined && !CONTENT_TYPE.test(contentType)) return badContentType();
           for (const n of [size, asked]) {
             if (n !== undefined && !whole(n, 0, Number.MAX_SAFE_INTEGER)) {
               return err("invalid", "size and maxBytes must be whole numbers of bytes");
@@ -413,7 +426,7 @@ export function createStorage(backend: Backend, signer: Signer | null, opts: Sto
       },
     };
     root ??= storage;
-    Object.defineProperty(storage, INTERNALS, { value: { root, signer } satisfies Internals });
+    internals.set(storage, { root, signer });
     return storage;
   }
 
