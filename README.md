@@ -354,7 +354,7 @@ if (res.ok) {
 | `limit` | Default 50, at most 200. Anything else is `invalid` |
 | `cursor` | The `nextCursor` of the page before, with the same `orderBy`. Anything else is `invalid` |
 
-The fields you can filter and sort on are the entity's `fields`, `id`, and with `timestamps: true` `createdAt` and `updatedAt`. An unknown field or a value of the wrong type is `invalid`, with `fields` naming it. A `datetime` value in `where` is normalised like a written one (see [Validation](#validation)). Over HTTP, write the `+` of an offset as `%2B`; the typed client does. Paging continues after the last row's sort value and id, not by offset, so rows added or removed between pages do not shift it.
+The fields you can filter and sort on are the entity's `fields`, `id`, and with `timestamps: true` `createdAt` and `updatedAt`. An unknown field or a value of the wrong type is `invalid`, with `fields` naming it. A `datetime` value in `where` is normalised like a written one (see [Validation](#validation)). Over HTTP, write the `+` of an offset as `%2B`; the typed client does. Paging continues after the last row's sort value and id, not by offset, so rows added or removed between pages do not shift it. A cursor is that place in an order and nothing more. Passed with another `where` or by another caller it continues from the same place in that list, and shows only rows that list holds.
 
 With `timestamps: true`, the default order reads `createdAt`, then `id`. `testStore` creates the index for it. You create your production tables, so add it there too:
 
@@ -381,7 +381,7 @@ A `read` rule of these shapes becomes part of the query, with every value bound 
 - `row.<field> <op> auth.<path>` or `row.<field> <op> <literal>` (a number may be negative: `row.balance > -100`), either way round, with `==`, `!=`, `<`, `<=`, `>`, `>=`
 - `&&` and `||` of those, including parts that only read `auth`, such as `auth.role == 'admin' || row.ownerId == auth.userId`
 
-Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). A rule compares the stored text of a `datetime`, so write a literal, or a claim you compare with one, in the stored form: `row.dueAt < '2026-01-01T00:00:00.000Z'`. The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
+Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). A rule compares the stored text of a `datetime`, as SQL and in memory alike, so write a literal in the stored form: `row.dueAt < '2026-01-01T00:00:00.000Z'`. `createStore` throws for a literal in another form (an offset, no milliseconds, a date alone) and says what to write. A claim cannot be checked that way: if a rule compares a `datetime` with `auth.raw.<claim>`, put the claim in the stored form yourself, or the comparison is wrong without a sign. The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
 
 ### Row rules on writes
 
@@ -445,7 +445,7 @@ A `null` that the config allows but a `NOT NULL` column refuses is `invalid` too
 
 ### Unique fields
 
-`fields: { email: { type: "string", unique: true } }` says no two rows hold the same value. A duplicate on `create` or `update` returns `conflict` and names the field, on every adapter. As in SQL, `null` is not a value: any number of rows may leave an optional unique field `null`.
+`fields: { email: { type: "string", unique: true } }` says no two rows hold the same value. A duplicate on `create` or `update` returns `conflict` and names the field, on every adapter. As in SQL, `null` is not a value: any number of rows may leave an optional unique field `null`. Text is compared exactly, on every adapter: `Ann@x.io` and `ann@x.io` are two values, and so are `a` and `a` with a space after it. An empty string is a value. To ignore case, lower the value before you write it, or declare the index as `("email" COLLATE NOCASE)`.
 
 The database enforces it, with a unique index on that column alone. `testStore` makes it. You make your production tables, so add it there:
 
@@ -453,7 +453,7 @@ The database enforces it, with a unique index on that column alone. `testStore` 
 CREATE UNIQUE INDEX "users_email_unique" ON "users" ("email");   -- or UNIQUE on the column
 ```
 
-The first write of an entity with a unique field looks for the index (`pragma_index_list`). If it is missing, the write throws an error that holds this statement, and nothing is written. A compound or partial index does not count, and reads are not held back. Once found, it is not looked for again while the process or Worker isolate lives, so dropping the index later goes unnoticed. There is no compound form: for a unique pair, make the index yourself and leave `unique` off; a duplicate is still a `conflict`.
+The first write of an entity with a unique field looks for the index (`pragma_index_list`). If it is missing, the write throws an error that holds this statement, and nothing is written. A compound or partial index does not count, and reads are not held back. It throws, and is not a `Result`, because it is a fault in the setup, like an unknown relation target: no caller can act on it. The check is one query. Once found, the index is not looked for again while the process or Worker isolate lives, so dropping it later goes unnoticed. What was found is kept for the database (on D1, the binding object), not the store, so a Worker that builds a store per request still asks once. An index on an expression such as `lower(email)` does not count either. There is no compound form: for a unique pair, make the index yourself and leave `unique` off; a duplicate is still a `conflict`.
 
 A write that breaks a unique constraint comes back as `conflict`, with the column names when SQLite reports them: `{ kind: "conflict", message: "already taken: email", fields: [{ name: "email", problem: "already taken" }] }`.
 
@@ -512,7 +512,9 @@ const res = await store.users.get(id, { auth, include: ["posts"] });
 await store.posts.list({ auth, where: { authorId: id }, cursor: postsNextCursor });
 ```
 
-A field or relation may not be called `<name>NextCursor` when `<name>` is a `hasMany` relation: `createStore` throws. Index the foreign key with the default order, or each include scans the target table:
+A field or relation may not be called `<name>NextCursor` when `<name>` is a `hasMany` relation: `createStore` throws. Like the included rows, the cursor is not in the row type, so read it with a cast.
+
+Index the foreign key with the default order. With that index an include reads 201 rows for each parent and no more, however many there are: 200 parents of 5,000 rows each took about 0.2 s on SQLite in memory. With an index on the foreign key alone it reads every row of those parents (about 2 s), and with none it searches the whole table once for each parent (about 4 s). A read rule that has to run in memory reads the rows of all the parents in batches, newest first, until each parent has its 200 or they run out.
 
 ```sql
 CREATE INDEX "posts_authorId_createdAt_id" ON "posts" ("authorId", "createdAt", "id");   -- without timestamps: ("authorId", "id")
@@ -678,7 +680,7 @@ For an app split into features, we keep each table beside its entity in one mani
 
 ## Status
 
-592 tests pass on Node and 470 on Bun. On a local D1 and R2, 423 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
+640 tests pass on Node and 518 on Bun. On a local D1 and R2, 472 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL

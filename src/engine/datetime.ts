@@ -8,6 +8,8 @@
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
+// The right shape, whatever the numbers in it.
+const SHAPED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
 // Seconds stop at 59: a leap second has no `Date`.
 const ZONED =
   /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.(\d+))?)?(?:Z|([+-])([01]\d|2[0-3]):?([0-5]\d))$/;
@@ -44,6 +46,9 @@ export function datetimeProblem(value: unknown): string | null {
   }
   if (typeof value === "string" && TIME.test(value)) {
     return "has no zone: add Z or an offset, such as 2024-05-01T10:30:00+02:00";
+  }
+  if (typeof value === "string" && SHAPED.test(value)) {
+    return "is not a date and time that exists, or is outside the years 0000 to 9999 in UTC";
   }
   const got = value === null ? "null" : typeof value;
   return `expected datetime (ISO 8601 with a zone, such as 2024-05-01T10:30:00Z), got ${got}`;

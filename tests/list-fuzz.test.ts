@@ -192,6 +192,20 @@ const SORTS = ["id", "req", "s", "n", "b", "t", "createdAt"] as const;
 /** D1 takes one seed in five: a query there takes milliseconds. */
 const EVERY = onD1 ? 5 : 1;
 
+/**
+ * A store for a random rule, or `null` for one the store refuses at startup: a
+ * datetime compared with a literal that is not in the stored form. The compiler
+ * itself is still checked on those, in the first test below.
+ */
+function storeFor(rule: string, platform: Parameters<typeof createStore<DB>>[1]): Store<DB> | null {
+  try {
+    return createStore<DB>(config(rule), platform);
+  } catch (error) {
+    if (/compares the datetime/.test(String(error))) return null;
+    throw error;
+  }
+}
+
 describe("list, checked against the in-memory evaluator on random input", () => {
   it("a compiled rule selects exactly the rows the evaluator allows", async () => {
     const rows = makeRows(1, 150);
@@ -243,9 +257,11 @@ describe("list, checked against the in-memory evaluator on random input", () => 
     const wrong: string[] = [];
     let inSqlCount = 0;
     let inMemoryCount = 0;
-    for (let seed = 5000; seed < 5350; seed += EVERY) {
+    // 350 rules that the store takes (70 on D1), whatever number it refuses on the way.
+    for (let seed = 5000, left = 350 / EVERY; left > 0; seed += EVERY) {
       const rule = makeRule(seed);
-      const store = createStore<DB>(config(rule), platform);
+      const store = storeFor(rule, platform);
+      if (store) left--;
       const auth = pick(CALLERS);
       const [sortField, sortDesc] = [pick(SORTS), int(2) === 1];
       // Every seventh list names no orderBy: newest first, as these rows have timestamps.
@@ -254,6 +270,7 @@ describe("list, checked against the in-memory evaluator on random input", () => 
       const field = byDefault ? "createdAt" : sortField;
       const desc = byDefault || sortDesc;
       const limit = pick([1, 3, 7, 50, 200]);
+      if (!store) continue;
       const decision = evaluate({ rule }, auth);
       if (decision.effect !== "rule") continue;
       if (compileRule(rule, { auth: auth ?? {} }, columnsOf(things))) inSqlCount++;
@@ -289,15 +306,17 @@ describe("list, checked against the in-memory evaluator on random input", () => 
     const rows = makeRows(4, 120);
     const platform = await platformWith(rows);
     const { pick } = random(5);
-    for (let seed = 9000; seed < 9150; seed += EVERY) {
+    for (let seed = 9000, left = 150 / EVERY; left > 0; seed += EVERY) {
       const rule = makeRule(seed);
-      const store = createStore<DB>(config(rule), platform);
+      const store = storeFor(rule, platform);
+      if (store) left--;
       const auth = pick(CALLERS);
       const decision = evaluate({ rule }, auth);
       if (decision.effect !== "rule") continue;
       const allowed = rows.filter(decision.predicate);
       const s = pick(STRINGS);
       const n = pick(NUMBERS);
+      if (!store) continue;
       const wheres: [ListOpts["where"], (row: Thing) => boolean][] = [
         [{ s }, (r) => r.s === s],
         [{ s: null }, (r) => r.s === null],

@@ -103,7 +103,13 @@ describe("validation on create", () => {
     },
   );
 
-  it.each(["tomorrow", "2023-02-29T00:00Z", "2024-13-01T00:00Z", "2024-05-01T25:00Z", "2024-05-01 10:30:00", "05/01/2024"])(
+  it.each(["2023-02-29T00:00Z", "2024-13-01T00:00Z", "2024-05-01T25:00Z"])("datetime rejects %s, which does not exist", async (due) => {
+    const res = await (await open()).items.create({ ...item, due }, system);
+    const problem = "is not a date and time that exists, or is outside the years 0000 to 9999 in UTC";
+    expect(problems(res)).toEqual(["invalid", [{ name: "due", problem }]]);
+  });
+
+  it.each(["tomorrow", "2024-05-01 10:30:00", "05/01/2024", "2024-05-01T10:30:00+02", "2024-05-01T10:30:00z"])(
     "datetime rejects %s",
     async (due) => {
       const res = await (await open()).items.create({ ...item, due }, system);

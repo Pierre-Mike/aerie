@@ -25,7 +25,7 @@ import { columnsOf, defaultSort } from "./columns.ts";
 import { assertUniqueIndexes, databaseOf, uniqueFields } from "./unique.ts";
 import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
-import { compileRule, type SqlFilter } from "./rule-sql.ts";
+import { compileRule, datetimeLiteralProblem, type SqlFilter } from "./rule-sql.ts";
 import { cursorKey, expandIncludes } from "./include.ts";
 import { TransactionError, transactionsOf, type Scope, type Transactions } from "./transaction.ts";
 import { GuardError } from "./unit.ts";
@@ -220,6 +220,11 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // Checked here as well as in `defineConfig`, so the single-object config
   // fails at startup too, not later inside a hook.
   for (const [name, entity] of Object.entries(cfg.entities)) {
+    for (const [action, policy] of Object.entries(entity.policies)) {
+      if (typeof policy !== "object" || !("rule" in policy)) continue;
+      const problem = datetimeLiteralProblem(policy.rule, shapes.get(name)!.columns);
+      if (problem) throw new Error(`entity '${name}': the ${action} rule ${problem}`);
+    }
     for (const [relation, { kind }] of Object.entries(entity.relations ?? {})) {
       const taken = cursorKey(relation);
       if (kind !== "hasMany" || !(shapes.get(name)!.columns.has(taken) || entity.relations![taken])) continue;

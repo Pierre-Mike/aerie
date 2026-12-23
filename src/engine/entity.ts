@@ -44,7 +44,7 @@ export function defineEntity<
   N extends string,
   F extends Fields,
   const U extends readonly Entity[] = [],
-  T extends boolean = false,
+  const T extends boolean = false,
 >(
   name: N,
   def: Omit<EntityDef, "fields" | "hooks" | "uses" | "timestamps"> & {

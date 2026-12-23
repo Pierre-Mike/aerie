@@ -75,8 +75,9 @@ async function readTargets(
   return new Map(rows.map((row) => [String(row["id"]), row]));
 }
 
-/** The position of each row within its parent's list. Not a column of the table. */
-const RANK = "aerie_rank";
+/** Names for the parent ids and the target in the query below. Not tables. */
+const PARENT = "aerie_parent";
+const CHILD = "aerie_child";
 
 /** For each parent, the first page of the rows of `target` the caller may read. */
 async function readChildren(
@@ -102,21 +103,26 @@ async function readChildren(
   const positionOf = (raw: Row): Position => ({ value: raw[sort.field] as Position["value"], id: raw["id"] as string });
 
   if (decision.effect === "allow" || rule) {
-    // SQL applies the whole rule, so one query takes each parent's first rows.
-    const direction = sql.raw(sort.desc ? "desc" : "asc");
+    // SQL applies the whole rule, so one query takes each parent's first rows:
+    // for every parent id, the ids of its first rows, then those rows. With an
+    // index on (fk, sort field, id) it reads that many rows a parent and no more.
+    const direction = sort.desc ? "desc" : "asc";
     const columns = sort.field === "id" ? ["id"] : [sort.field, "id"];
-    const order = sql.join(columns.map((column) => sql`${sql.ref(column)} ${direction}`));
-    const rank = sql<number>`row_number() over (partition by ${sql.ref(fk)} order by ${order})`.as(RANK);
     const rows: Row[] = await db
-      .selectFrom((from) => {
-        const inner = from.selectFrom(target).selectAll().select(rank).where(() => inList(fk, parents));
-        return (rule ? inner.where((eb) => rule(eb)) : inner).as("ranked");
-      })
-      .selectAll()
-      .where(RANK as never, "<=", (MAX_LIMIT + 1) as never)
-      .orderBy(RANK as never)
+      .selectFrom(sql<{ value: string }>`json_each(${JSON.stringify(parents)})`.as(PARENT))
+      .innerJoin(`${target} as ${CHILD}`, (join) =>
+        join.on(`${CHILD}.id` as never, "in", (eb: any) => {
+          // Unqualified names in here are the target's: the nearest table wins.
+          let first = eb.selectFrom(target).select("id").whereRef(fk, "=", `${PARENT}.value`);
+          if (rule) first = first.where((inner: any) => rule(inner));
+          for (const column of columns) first = first.orderBy(column, direction);
+          return first.limit(MAX_LIMIT + 1);
+        }),
+      )
+      .selectAll(CHILD as never)
+      .$call((query) => columns.reduce((q, column) => q.orderBy(`${CHILD}.${column}` as never, direction), query))
       .execute();
-    for (const { [RANK]: _, ...raw } of rows) add(raw, positionOf(raw));
+    for (const raw of rows) add(raw, positionOf(raw));
   } else {
     // A rule checked here: read on, as `list` does, for the parents not yet full.
     let pending = parents;

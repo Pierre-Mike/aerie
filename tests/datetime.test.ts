@@ -57,21 +57,22 @@ const FORMS: [string | Date, string][] = [
 
 const NO_ZONE = "has no zone: add Z or an offset, such as 2024-05-01T10:30:00+02:00";
 const NO_TIME = "is a date with no time or zone: send a date and time, such as 2024-05-01T00:00:00Z";
+const IMPOSSIBLE = "is not a date and time that exists, or is outside the years 0000 to 9999 in UTC";
 const BAD = "expected datetime (ISO 8601 with a zone, such as 2024-05-01T10:30:00Z), got ";
 
 const REJECTED: [unknown, string][] = [
   ["2024-05-01", NO_TIME],
   ["2024-05-01T10:30:00", NO_ZONE],
   ["2024-05-01T10:30", NO_ZONE],
-  ["2024-02-30T10:30:00Z", `${BAD}string`],
-  ["2023-02-29T00:00:00Z", `${BAD}string`],
-  ["2024-13-01T00:00:00Z", `${BAD}string`],
-  ["2024-05-01T24:00:00Z", `${BAD}string`],
-  ["2024-05-01T10:60:00Z", `${BAD}string`],
-  ["2016-12-31T23:59:60Z", `${BAD}string`],
-  ["2024-05-01T10:30:00+24:00", `${BAD}string`],
-  ["0000-01-01T00:00:00+01:00", `${BAD}string`],
-  ["9999-12-31T23:00:00-02:00", `${BAD}string`],
+  ["2024-02-30T10:30:00Z", IMPOSSIBLE],
+  ["2023-02-29T00:00:00Z", IMPOSSIBLE],
+  ["2024-13-01T00:00:00Z", IMPOSSIBLE],
+  ["2024-05-01T24:00:00Z", IMPOSSIBLE],
+  ["2024-05-01T10:60:00Z", IMPOSSIBLE],
+  ["2016-12-31T23:59:60Z", IMPOSSIBLE],
+  ["2024-05-01T10:30:00+24:00", IMPOSSIBLE],
+  ["0000-01-01T00:00:00+01:00", IMPOSSIBLE],
+  ["9999-12-31T23:00:00-02:00", IMPOSSIBLE],
   ["2024-05-01 10:30:00Z", `${BAD}string`],
   ["tomorrow", `${BAD}string`],
   [1714559400000, `${BAD}number`],
