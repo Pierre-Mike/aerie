@@ -16,7 +16,7 @@ const WRITES = new Set(["insert", "update", "delete"]);
 export function isOneRead(text: string): boolean {
   const tokens = (text.match(TOKEN) ?? []).filter((t) => !SKIPPED.test(t)).map((t) => t.toLowerCase());
   // Semicolons may only end the text.
-  while (tokens.at(-1) === ";") tokens.pop();
+  while (tokens[tokens.length - 1] === ";") tokens.pop();
   if (tokens.includes(";")) return false;
   // A write inside brackets, where a table of a WITH is defined. `replace(` is a function.
   if (tokens.some((t, i) => t === "(" && (WRITES.has(tokens[i + 1]!) || (tokens[i + 1] === "replace" && tokens[i + 2] === "into")))) {

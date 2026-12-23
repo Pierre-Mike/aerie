@@ -11,13 +11,17 @@
 //   const marker = blockMarker(db);
 //   await marker.run(async () => void marker.refuseInside()); // rejects
 
-import type { AsyncLocalStorage } from "node:async_hooks";
 import { TransactionError } from "./errors.ts";
 
+// The part of `AsyncLocalStorage` used here, written out so that a type check
+// needs no Node types: this file is on every Worker's path.
 type Flag = { open: boolean; misused?: TransactionError };
 /** The blocks around the running code, innermost first. */
 type Frame = { marker: BlockMarker; flag: Flag; outer: Frame | undefined };
-type Storage = AsyncLocalStorage<Frame>;
+type Storage = {
+  run: <T>(store: Frame, callback: () => T) => T;
+  getStore: () => Frame | undefined;
+};
 
 /**
  * One storage for every database: Node does work on each promise for every

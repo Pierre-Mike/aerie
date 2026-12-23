@@ -36,7 +36,7 @@ async function jwksPath(): Promise<Path> {
   const jwk = { ...(await exportJWK(mine.publicKey)), kid: "k1", alg: "RS256" };
   const signWith = (key: KeyLike) => (claims: Claims) => {
     const jwt = new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k1" });
-    if (claims.exp === undefined) jwt.setExpirationTime("1h");
+    if (claims["exp"] === undefined) jwt.setExpirationTime("1h");
     return jwt.sign(key);
   };
   return {

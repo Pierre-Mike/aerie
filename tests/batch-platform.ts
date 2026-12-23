@@ -13,10 +13,10 @@ export const MODES: Mode[] = onD1 ? ["batch"] : ["interactive", "batch"];
 /** A SQLite platform that can only run a transaction as one batch, as D1 does. */
 function batchOnly<DB>(platform: Platform<DB>): Platform<DB> {
   const { db } = platform;
+  const { isolate: _interactiveOnly, ...rest } = platform;
   return {
-    ...platform,
+    ...rest,
     transactions: "batch",
-    isolate: undefined,
     batch: (statements) =>
       db.transaction().execute(async (trx) => {
         for (const s of statements) await trx.executeQuery(CompiledQuery.raw(s.sql, [...s.parameters]));

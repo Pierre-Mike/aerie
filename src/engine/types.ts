@@ -1,5 +1,10 @@
 // Config schema and derived types. The single source of truth for an aerie app.
 
+// Consumers type-check these sources with their own `lib`. The library uses
+// `Object.hasOwn` and `Error`'s `cause`, so ask for those two ES2022 parts.
+/// <reference lib="es2022.object" />
+/// <reference lib="es2022.error" />
+
 import type { AnyStore } from "./store.ts";
 
 export type FieldType = "string" | "int" | "bool" | "datetime" | "file";
@@ -114,8 +119,8 @@ export type PlatformLite = {
     put: (key: string, body: Uint8Array | ArrayBuffer, contentType?: string) => Promise<void>;
     get: (key: string) => Promise<Uint8Array | null>;
     delete: (key: string) => Promise<void>;
-    signedUrl?: (key: string, ttlSeconds?: number) => Promise<string | null>;
-  };
+    signedUrl?: ((key: string, ttlSeconds?: number) => Promise<string | null>) | undefined;
+  } | undefined;
 };
 
 export type RouteDef<B = undefined, S = AnyStore> = {
@@ -199,7 +204,7 @@ export type DbOf<C extends Cfg> = {
 // Auth context attached to each authenticated request.
 export type Auth = {
   userId: string;
-  role?: string;
+  role?: string | undefined;
   raw: Record<string, unknown>;
 };
 

@@ -175,7 +175,7 @@ export class Unit implements Session {
 
   async insert(table: string, values: Row, seen: Row, last: boolean): Promise<void> {
     await this.write(table, this.base.insertInto(table).values(values as never).compile(), last);
-    const key = keyOf(table, seen.id);
+    const key = keyOf(table, seen["id"]);
     this.overlay.set(key, { ...seen });
     this.created.add(key);
   }
@@ -297,13 +297,13 @@ export class Unit implements Session {
     // Such a column compares unequal unless the number read happens to be exact:
     // the write is refused, never made on a row that may have changed.
     const message =
-      `${table} '${String(row.id)}' was changed by another request` +
+      `${table} '${String(row["id"])}' was changed by another request` +
       (lossy.length ? `, or its ${lossy.join(", ")} is an integer too large to read exactly and so to check` : "");
     for (let from = 0; from === 0 || from < columns.length; from += GUARD_COLUMNS) {
       const same = columns
         .slice(from, from + GUARD_COLUMNS)
         .map((c) => sql`${sql.ref(c)} is ${comparable(table, c, row[c])} collate binary`);
-      const conditions = [sql`${sql.ref("id")} = ${row.id}`, ...same];
+      const conditions = [sql`${sql.ref("id")} = ${row["id"]}`, ...same];
       this.snapshots.push(this.guard(table, conditions, { kind: "conflict", message }));
     }
   }

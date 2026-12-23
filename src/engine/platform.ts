@@ -7,12 +7,12 @@ export interface Storage {
   get: (key: string) => Promise<Uint8Array | null>;
   delete: (key: string) => Promise<void>;
   /** Optional pre-signed URL helper. Adapters that don't support it return null. */
-  signedUrl?: (key: string, ttlSeconds?: number) => Promise<string | null>;
+  signedUrl?: ((key: string, ttlSeconds?: number) => Promise<string | null>) | undefined;
 }
 
 export interface Platform<DB = unknown> {
   db: Kysely<DB>;
-  storage?: Storage;
+  storage?: Storage | undefined;
   /**
    * How `store.transaction` and atomic single writes work.
    * "interactive": `db.transaction()` works.
@@ -32,13 +32,13 @@ export interface Platform<DB = unknown> {
    * the first `probeLimit` writes of a transaction; later ones are checked at
    * the commit.
    */
-  probe?: boolean;
+  probe?: boolean | undefined;
   /**
    * "batch" only: how many writes of one transaction are tried early, default
    * 25. Each try resends the writes before it, so the statements sent grow with
    * the square of this.
    */
-  probeLimit?: number;
+  probeLimit?: number | undefined;
   /**
    * "interactive" only: runs a block so that a query on `db` from inside it
    * throws, not hangs. With it set, a call on the outer store from inside a block

@@ -36,7 +36,7 @@ export type Transactions = {
    * Refuses a use of the outer store inside a block (see block.ts). Set on a
    * batch platform, and on an interactive one that has `isolate`.
    */
-  refuseInside?: BlockMarker["refuseInside"];
+  refuseInside?: BlockMarker["refuseInside"] | undefined;
 };
 
 export type Scope = {

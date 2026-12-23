@@ -678,7 +678,7 @@ for (const mode of MODES) {
 describe("a platform with no transactions", () => {
   it("rejects store.transaction without running the block", async () => {
     for (const transactions of ["none", undefined] as const) {
-      const { store, rows } = setup(undefined, { transactions });
+      const { store, rows } = setup(undefined, { transactions: transactions! });
       let ran = false;
       const res = store.transaction(() => void (ran = true));
       await expect(res).rejects.toThrow("not supported on this adapter");
@@ -716,7 +716,7 @@ describe("batch platforms", () => {
   });
 
   it("needs `batch` from a platform that says its transactions are one", () => {
-    const platform = { ...database(), transactions: "batch" as const, batch: undefined };
+    const platform = { ...database(), transactions: "batch" as const, batch: undefined as never };
     expect(() => createStore(config(), platform)).toThrow("needs a `batch` function");
   });
 });

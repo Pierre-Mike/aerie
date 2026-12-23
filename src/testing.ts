@@ -18,6 +18,10 @@ import { spec } from "./engine/validate.ts";
 import type { Platform } from "./engine/platform.ts";
 import type { Auth, Cfg, DbOf, EntityDef, FieldType, InputOf } from "./engine/types.ts";
 
+// Only the part of `process` read here, so a project without Node's types can
+// check this file. Declares nothing at run time.
+declare const process: { versions: { bun?: string | undefined } };
+
 const SQLITE_TYPE: Record<FieldType, "text" | "integer"> = {
   string: "text",
   int: "integer",
@@ -110,7 +114,7 @@ export function testToken(
   { algorithm = "HS256" }: { algorithm?: "HS256" | "HS384" | "HS512" } = {},
 ): Promise<string> {
   const jwt = new SignJWT(claims).setProtectedHeader({ alg: algorithm }).setIssuedAt();
-  if (claims.exp === undefined) jwt.setExpirationTime("1h");
+  if (claims["exp"] === undefined) jwt.setExpirationTime("1h");
   return jwt.sign(new TextEncoder().encode(secret));
 }
 

@@ -199,16 +199,16 @@ describe("unit of work: guards", () => {
     for (const name of names) schema = schema.addColumn(name, "integer");
     await schema.execute();
     const store = createStore<any>(defineConfig({ jwt: { secret: "unused" }, entities: [wide] }), platform);
-    const made = await store.wide!.create({ c0: 1, c94: 2 }, system);
+    const made = await store["wide"]!.create({ c0: 1, c94: 2 }, system);
     if (!made.ok) throw new Error(made.error.message);
     const db = platform.db as any;
 
     batches.length = 0;
-    expect((await store.wide!.update(made.value.id, { c1: 5 }, system)).ok).toBe(true);
+    expect((await store["wide"]!.update(made.value.id, { c1: 5 }, system)).ok).toBe(true);
     expect(batches).toEqual([4]); // 95 columns: three guards, and the update
 
     const res = store.transaction(async (tx) => {
-      await tx.wide!.update(made.value.id, { c1: 6 }, system);
+      await tx["wide"]!.update(made.value.id, { c1: 6 }, system);
       await db.updateTable("wide").set({ c94: 3 }).execute(); // in the last part
     });
     expect((await caught(res)).cause).toMatchObject({ kind: "conflict" });
