@@ -33,6 +33,7 @@ await import("../unit-isolation.test.ts");
 await import("../list-default-order.test.ts");
 await import("../datetime.test.ts");
 await import("../include-cap.test.ts");
+await import("../unique.test.ts");
 
 afterAll(disposeLocalD1);
 

@@ -4,6 +4,7 @@
 
 ### Changed (breaking)
 
+- A field may be `unique: true`, and `fieldsFrom` sets it for a Drizzle column with `.unique()`; a duplicate is `conflict`, and `testStore` makes the index. The first write of such an entity throws if the table has no unique index on the column; it wrote before. To upgrade: create the index (the error holds the SQL), after removing duplicates.
 - An included `hasMany` holds at most 200 rows per parent, in the target's default order, with `<name>NextCursor` beside it; it held every row, in no set order. To upgrade: where `<name>NextCursor` is not `null`, read on with `list` (`where` on the foreign key, and that cursor), and index `(fk, createdAt, id)`. A field or relation already called `<name>NextCursor` has to be renamed.
 - A `datetime` takes an ISO 8601 date-time with a zone, or a `Date`, and is stored and read back as `YYYY-MM-DDTHH:mm:ss.sssZ` (UTC), also in `where`, defaults and hook results; a date alone or a time without a zone is `invalid`, and was stored as sent. To upgrade: send a zone, and rewrite each datetime column once: `UPDATE t SET c = strftime('%Y-%m-%dT%H:%M:%fZ', c)` (it reads a value without a zone as UTC and a date alone as midnight UTC, so check that is what you meant).
 - `list` with no `orderBy` returns the newest rows first (`-createdAt`, then `id`) on entities with `timestamps: true`; it was `id` order. To upgrade: pass `orderBy: "id"` for the old order, restart paging (a cursor from the old default is `invalid`), and create an index on `("createdAt", "id")`.

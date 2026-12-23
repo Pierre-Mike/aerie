@@ -13,7 +13,13 @@ export type FieldType = "string" | "int" | "bool" | "datetime" | "file";
 
 export type FieldDef =
   | FieldType
-  | { type: FieldType; required?: boolean; default?: unknown };
+  | {
+      type: FieldType;
+      required?: boolean;
+      default?: unknown;
+      /** No two rows hold the same value (nulls aside). The table needs a unique index. */
+      unique?: boolean;
+    };
 
 export type Policy =
   | "public"

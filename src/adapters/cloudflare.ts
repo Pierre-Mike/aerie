@@ -3,6 +3,7 @@
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
 import type { Platform, Storage } from "../engine/platform.ts";
+import { databaseOf } from "../engine/unique.ts";
 
 export function cloudflarePlatform<DB>(
   d1: D1Database,
@@ -10,8 +11,11 @@ export function cloudflarePlatform<DB>(
   /** See `Platform.probe` and `Platform.probeLimit`. */
   opts: { probe?: boolean; probeLimit?: number } = {},
 ): Platform<DB> {
+  const db = new Kysely<DB>({ dialect: new D1Dialect({ database: d1 }) });
+  // A Worker makes a platform per request: the binding is what stays.
+  databaseOf.set(db, d1);
   return {
-    db: new Kysely<DB>({ dialect: new D1Dialect({ database: d1 }) }),
+    db,
     storage: r2 ? r2Storage(r2) : undefined,
     // D1 has no interactive transactions (kysely-d1 throws on `begin`), but a
     // batch is one transaction.

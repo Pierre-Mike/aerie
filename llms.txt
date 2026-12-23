@@ -17,7 +17,7 @@ plus `better-sqlite3` and `@types/better-sqlite3`. `tsconfig.json` (the one `bun
 // file: shop.ts
 import { defineConfig, defineEntity, type DbOf } from "aerie";
 export const users = defineEntity("users", {
-  fields: { name: "string" },
+  fields: { name: { type: "string", unique: true } },  // a repeat is `conflict`; several nulls are fine
   policies: { create: { roles: ["admin"] }, read: "public", update: { rule: "row.id == auth.userId" }, delete: { roles: ["admin"] } },
   relations: { orders: { kind: "hasMany", target: "orders", fk: "buyerId" } },
 });
@@ -60,12 +60,12 @@ export type DB = DbOf<typeof cfg>;              // row types; never write them b
 - `jwt` is `{ secret, algorithm? }` (HS256, HS384, HS512) or `{ jwksUrl }`, each with optional `userIdClaim` (default
   `"sub"`), `roleClaim` (default `"role"`), `issuer`, `audience`.
 - `defineConfig` throws on a duplicate entity name or an unknown relation or `uses` target. `only` and `transaction`
-  cannot be entity names. Unique constraints cannot be declared in an entity.
+  cannot be entity names.
 
 ## Open a store (Bun) and write app functions
 `createStore(cfg, platform)` makes no tables: write the SQL (string, datetime, file as TEXT; int, bool as INTEGER;
 `id TEXT PRIMARY KEY`; NOT NULL for required fields; `createdAt`, `updatedAt` TEXT and an index on `(createdAt, id)`
-with timestamps). `testStore` makes them for you.
+with timestamps; UNIQUE for `unique` fields, or writes throw). `testStore` does all that.
 ```ts
 // file: server.ts
 import { buildApp, createStore } from "aerie";
@@ -73,7 +73,7 @@ import { bunSqlitePlatform } from "aerie/adapters/bun-sqlite";
 import { createVerifier } from "aerie/auth";
 import { cfg, type DB } from "./shop.ts";
 const { platform, raw } = bunSqlitePlatform<DB>("app.db");            // default ":memory:"
-raw.run("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL)");
+raw.run("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE)");
 export const store = createStore<DB>(cfg, platform);
 export const app = buildApp(cfg, platform);                           // Hono app; { crud: false }: no /api/<entity>
 export const verify = createVerifier(cfg.jwt);                        // await verify(token): { ok, value: Auth }
@@ -110,6 +110,7 @@ import { payAndReorder, placeOrder } from "./order.ts";
 it("works as documented", async () => {
   const { store, platform } = await testStore(cfg); // fresh in-memory database, tables made from cfg
   const { users } = await seed(store, { users: [{ name: "ann" }, { name: "bob" }] }); // ids are generated: use these
+  expect(await store.users.create({ name: "ann" }, { auth: "system" })).toMatchObject({ error: { kind: "conflict" } });
   const ann = testAuth({ userId: users[0]!.id }), bob = testAuth({ userId: users[1]!.id, role: "user" });
   const made = await placeOrder(store, ann, "tea", 2); // value: the whole row, paid: false
   if (!made.ok) throw new Error(made.error.message);
@@ -167,8 +168,7 @@ it("works as documented", async () => {
 - `await store.transaction(async (tx) => ...)` commits only if every write succeeded: return a failed result to get it
   back; ignore one, or throw, and it rejects. No nesting. On D1, one batch: no `list`/`include` of a table it wrote; a
   row changed meanwhile is a `conflict`, single writes too, after its after hooks ran.
-- `testStore(cfg)` resolves to `{ store, platform }` on `bun:sqlite` or, on Node, better-sqlite3. Its tables have no
-  unique constraints or foreign keys, so `conflict` cannot happen on them: that needs a UNIQUE column in your own SQL.
+- `testStore(cfg)` resolves to `{ store, platform }` on `bun:sqlite` or, on Node, better-sqlite3; no foreign keys.
 - `seed(store, { entity: rows })` writes with `"system"` in key order, returns the rows under the same keys and throws
   at the first bad one, naming the entity, the row and the field. `testAuth({ userId, role? })` is an `Auth`;
   `testToken(claims, secret)` signs a token that lasts one hour.

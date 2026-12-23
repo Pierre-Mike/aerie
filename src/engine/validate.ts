@@ -88,9 +88,9 @@ export function canonicalDates(
   return { ok: true, value };
 }
 
-export function spec(def: FieldDef): { type: FieldType; required: boolean; fallback: unknown } {
-  if (typeof def === "string") return { type: def, required: true, fallback: undefined };
-  return { type: def.type, required: def.required ?? true, fallback: def.default };
+export function spec(def: FieldDef): { type: FieldType; required: boolean; fallback: unknown; unique: boolean } {
+  if (typeof def === "string") return { type: def, required: true, fallback: undefined, unique: false };
+  return { type: def.type, required: def.required ?? true, fallback: def.default, unique: def.unique ?? false };
 }
 
 function checkType(type: FieldType, value: unknown): boolean {

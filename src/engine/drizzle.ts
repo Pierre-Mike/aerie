@@ -21,7 +21,9 @@ export function fieldsFrom(table: Table): Record<string, FieldDef> {
         `fieldsFrom: unsupported Drizzle dataType "${col.dataType}" on column "${name}"`,
       );
     }
-    out[name] = fieldFor(type, col);
+    const field = fieldFor(type, col);
+    // `.unique()` on the column; an index declared on the table is not read.
+    out[name] = !col.isUnique ? field : { ...(typeof field === "string" ? { type: field } : field), unique: true };
   }
   return out;
 }

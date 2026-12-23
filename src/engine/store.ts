@@ -22,6 +22,7 @@ import { evaluate, rowAllowed, type Decision } from "./policy.ts";
 import { canonicalDates, validate, type FieldProblem } from "./validate.ts";
 import { failedTable, notNullFailure, uniqueConflict } from "./conflict.ts";
 import { columnsOf, defaultSort } from "./columns.ts";
+import { assertUniqueIndexes, databaseOf, uniqueFields } from "./unique.ts";
 import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
 import { compileRule, type SqlFilter } from "./rule-sql.ts";
@@ -149,6 +150,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // The store treats every table as a Record<string, unknown>; field
   // validation handles shape. Callers keep strict types through `Store<DB>`.
   const db = platform.db as unknown as DynDb;
+  const database = databaseOf.get(db) ?? db;
   const codecs = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, boolCodec(e)]));
   // What depends on the config alone is worked out here, once, not per transaction.
   const shapes = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, shapeOf(e)]));
@@ -167,7 +169,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
       if (name === "only" || name === "transaction") {
         throw new Error(`'${name}' is a store method and cannot name an entity`);
       }
-      const built = entityStore(name, entity, shapes, cfg.entities, session, store, codecs, (write) =>
+      const built = entityStore(name, entity, shapes, cfg.entities, session, store, codecs, database, (write) =>
         atomic(name, writes, write),
       );
       writes[name] = built.writes;
@@ -342,6 +344,7 @@ function entityStore(
   session: Session,
   store: AnyStore,
   codecs: Map<string, Codec>,
+  database: object,
   atomic: <T>(write: (writes: Writes, opened: boolean) => Promise<Result<T>>) => Promise<Result<T>>,
 ): { api: EntityStore<Row>; writes: Writes } {
   const { columns, blank } = shapes.get(name)!;
@@ -449,10 +452,17 @@ function entityStore(
     return decision.predicate(stored);
   }
 
+  const unique = uniqueFields(entity);
+  /** Before any write or hook of an entity with unique fields. */
+  const indexesThere = async () => {
+    if (unique.length > 0) await assertUniqueIndexes(session.db, database, name, unique);
+  };
+
   // `last` below: the transaction is this write's own and no after hook follows,
   // so its commit comes next.
   const writes: Writes = {
     async create(values, auth, opened) {
+      await indexesThere();
       let row: Row = { id: crypto.randomUUID(), ...values };
       if (entity.timestamps) row["createdAt"] = row["updatedAt"] = new Date().toISOString();
       if (hooks.beforeCreate) {
@@ -473,6 +483,7 @@ function entityStore(
     },
 
     async update(id, patch, auth, loaded, opened) {
+      await indexesThere();
       let existing = loaded;
       if (!existing) {
         const found = await loadAllowed(entity.policies.update, id, auth);

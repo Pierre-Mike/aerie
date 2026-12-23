@@ -333,6 +333,7 @@ fields: {
   title:  "string",                                   // required
   note:   { type: "string", required: false },        // may be left out, or null
   status: { type: "string", default: "draft" },       // may be left out on create
+  slug:   { type: "string", unique: true },           // no two rows alike
   cover:  { type: "file", required: false },          // a storage key, e.g. from /upload
   dueAt:  { type: "datetime", required: false },
 },
@@ -370,6 +371,18 @@ A failed check names every bad field:
 
 A `null` that the config allows but a `NOT NULL` column refuses is `invalid` too: `{ name: "level", problem: "must not be null" }`.
 
+### Unique fields
+
+`fields: { email: { type: "string", unique: true } }` says no two rows hold the same value. A duplicate on `create` or `update` returns `conflict` and names the field, on every adapter. As in SQL, `null` is not a value: any number of rows may leave an optional unique field `null`.
+
+The database enforces it, with a unique index on that column alone. `testStore` makes it. You make your production tables, so add it there:
+
+```sql
+CREATE UNIQUE INDEX "users_email_unique" ON "users" ("email");   -- or UNIQUE on the column
+```
+
+The first write of an entity with a unique field looks for the index (`pragma_index_list`). If it is missing, the write throws an error that holds this statement, and nothing is written. A compound or partial index does not count, and reads are not held back. Once found, it is not looked for again while the process or Worker isolate lives, so dropping the index later goes unnoticed. There is no compound form: for a unique pair, make the index yourself and leave `unique` off; a duplicate is still a `conflict`.
+
 A write that breaks a unique constraint comes back as `conflict`, with the column names when SQLite reports them: `{ kind: "conflict", message: "already taken: email", fields: [{ name: "email", problem: "already taken" }] }`.
 
 On the routes the body is `{ error: message, fields }`:
@@ -395,7 +408,7 @@ try {
 
 Any other database error is thrown by the store, and a route answers 500 without the driver's message.
 
-`fieldsFrom(table)` carries `notNull` and defaults over from Drizzle. A nullable column is `required: false`. A column with an SQL default is left to the database, so the row returned by `create` does not include it. `$defaultFn` runs only in Drizzle's own inserts, so such a column stays required when it is `notNull`.
+`fieldsFrom(table)` carries `notNull`, defaults and a column's `.unique()` over from Drizzle. A nullable column is `required: false`. A column with an SQL default is left to the database, so the row returned by `create` does not include it. `$defaultFn` runs only in Drizzle's own inserts, so such a column stays required when it is `notNull`.
 
 ## Use it without HTTP
 
@@ -544,7 +557,7 @@ const { users } = await seed(store, { users: [{ name: "Al", email: "al@example.c
 await store.posts.list({ auth: testAuth({ userId: users[0]!.id }) });
 ```
 
-`testStore` uses `bun:sqlite` on Bun and better-sqlite3 on Node, and returns `{ store, platform }` (pass `platform` to `buildApp` to test routes). Its tables have no foreign keys or unique constraints, so a `conflict` cannot happen on them. `seed` writes with `"system"` auth, returns the created rows and throws at the first bad one. Ids are generated.
+`testStore` uses `bun:sqlite` on Bun and better-sqlite3 on Node, and returns `{ store, platform }` (pass `platform` to `buildApp` to test routes). Its tables have a unique index for each `unique` field, and no foreign keys. `seed` writes with `"system"` auth, returns the created rows and throws at the first bad one. Ids are generated.
 
 It also mints tokens without any signing code:
 
