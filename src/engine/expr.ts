@@ -1,5 +1,6 @@
 // Tiny expression evaluator for policy rules. Parses with jsep, walks the AST.
-// Supported: literals, member access (a.b.c), == != < <= > >=, && || !, parens.
+// Supported: literals (a number may be negative), member access (a.b.c),
+// == != < <= > >=, && || !, parens.
 // Anything else throws — by design, policy rules should be boring.
 
 import jsep from "jsep";
@@ -8,7 +9,6 @@ export type EvalScope = Record<string, unknown>;
 
 const ALLOWED_BINARY = new Set(["==", "===", "!=", "!==", "<", "<=", ">", ">=", "&&", "||"]);
 const ALLOWED_LOGICAL = new Set(["&&", "||"]);
-const ALLOWED_UNARY = new Set(["!"]);
 
 export const parse = (rule: string): jsep.Expression => jsep(rule);
 
@@ -75,10 +75,13 @@ export function evalNode(node: jsep.Expression, scope: EvalScope): unknown {
     }
     case "UnaryExpression": {
       const u = node as jsep.UnaryExpression;
-      if (!ALLOWED_UNARY.has(u.operator)) {
-        throw new Error(`disallowed unary op: ${u.operator}`);
+      if (u.operator === "!") return !evalNode(u.argument, scope);
+      // `-1` is a minus on a literal. A minus on anything else is arithmetic.
+      if (u.operator === "-" && u.argument.type === "Literal") {
+        const { value } = u.argument as jsep.Literal;
+        if (typeof value === "number") return -value;
       }
-      return !evalNode(u.argument, scope);
+      throw new Error(`disallowed unary op: ${u.operator}`);
     }
     case "ArrayExpression": {
       const a = node as unknown as { elements: jsep.Expression[] };

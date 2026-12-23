@@ -290,7 +290,7 @@ Values are converted by field type (`int`, and `true` / `false` for `bool`). Par
 
 A `read` rule of these shapes becomes part of the query, with every value bound as a parameter:
 
-- `row.<field> <op> auth.<path>` or `row.<field> <op> <literal>`, either way round, with `==`, `!=`, `<`, `<=`, `>`, `>=`
+- `row.<field> <op> auth.<path>` or `row.<field> <op> <literal>` (a number may be negative: `row.balance > -100`), either way round, with `==`, `!=`, `<`, `<=`, `>`, `>=`
 - `&&` and `||` of those, including parts that only read `auth`, such as `auth.role == 'admin' || row.ownerId == auth.userId`
 
 Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.

@@ -23,6 +23,8 @@
 - A `{ rule }` policy on `create` was never checked, so any caller, anonymous included, could create rows. The rule is now checked against the row about to be written, and a caller it refuses gets `forbidden` (403).
 - A `{ rule }` policy on `update` was checked against the stored row only, so an owner could hand a row to someone else. It must now also hold for the row after the patch. An update that changes a field the rule reads to a value the rule refuses now fails with `forbidden`; use `"system"` auth for such a change.
 
+- A negative number in a rule (`row.n > -1`) refused every row. A minus on a number literal now works, in memory and in SQL.
+
 ### Changed
 
 - On D1 (`cloudflarePlatform`), single writes used to run statement by statement with no transaction. They are now one atomic batch with their hooks, as on SQLite, which changes what existing D1 code sees:
