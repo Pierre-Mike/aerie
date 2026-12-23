@@ -83,7 +83,7 @@ Drizzle comes first. The manifest is a thin aerie layer around a Drizzle table, 
 
 aerie is the platform: it owns the connection, the policy engine and the rules. Each slice owns its tables. When two slices need the same data, one of them owns it and the other goes through that slice's interface, never its tables. No shared database slice sits in the path of every change. `defineConfig` from `aerie` gathers the entities we pass to it.
 
-Not built yet: gathering manifests automatically; checks that tables live only in manifests, that a slice stays out of another's tables, and that the table name and column keys match what aerie reads and writes.
+Not built yet: gathering manifests automatically; checks that tables live only in manifests, that a slice stays out of another's tables, and that the table name matches the entity's (`fieldsFrom` already refuses a column key that is not the column name).
 
 ## Before adding to a module
 
