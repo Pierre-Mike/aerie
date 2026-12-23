@@ -257,7 +257,7 @@ The same for every adapter. A key:
 - has no `.` or `..` segment, no empty segment (`//` or a trailing `/`) and no leading `/`
 - has no backslash, control character or unpaired surrogate
 
-Nothing is decoded: `%2e%2e` is six ordinary characters. `scope(prefix)` gives a storage whose keys are all under `prefix/`, and scopes nest. It throws on a prefix that breaks the rules. If an id you put in a prefix can contain `/`, encode it, or one user's scope can sit inside another's.
+Nothing is decoded and nothing is normalised: `%2e%2e` is six ordinary characters, and two Unicode forms of one name (`é` as one code point or as `e` plus an accent) are two files, so normalise names you take from users. `scope(prefix)` gives a storage whose keys are all under `prefix/`, and scopes nest. It throws on a prefix that breaks the rules. If an id you put in a prefix can contain `/`, encode it, or one user's scope can sit inside another's.
 
 ### Where the adapters differ
 
@@ -266,9 +266,17 @@ Nothing is decoded: `%2e%2e` is six ordinary characters. `scope(prefix)` gives a
 | `maxBytes` on a signed upload | enforced | enforced | not enforced: check `head` after the upload and delete what is too big |
 | `put` with a stream | held in memory | written as it arrives | held in memory up to `maxBytes`, because R2 needs the length first |
 | File replaced or deleted while being read | the read finishes with the old content | the read fails | as R2 behaves |
-| `list` | from memory | reads every record, so for development and small installs | R2 list |
+| `list` | from memory | reads every record, so for development and small installs: about a second a page at 10,000 files | R2 list |
 
-A signed upload takes a content type and an exact `size` when you pass them. A signed URL works for anyone who has it until it expires (15 minutes by default, 7 days at most).
+A file replaced or deleted during a read on disk makes `bytes()`, `text()` or the stream reject. It never gives a mix of the old and the new content.
+
+A content type is visible ASCII, such as `image/png`. Metadata is at most 2,048 bytes, with names of `a-z`, `0-9`, `-` and `_`. Every adapter checks both the same way. Metadata values outside ASCII are not yet verified on real R2.
+
+A signed upload takes a content type and an exact `size` when you pass them. With no `size` and no `maxBytes`, on the URL or on the storage, an upload has no limit, and a stream given to `put` on R2 is held in memory whole, so set `maxBytes`. A signed URL works for anyone who has it, as often as they like, until it expires (15 minutes by default, 7 days at most): an upload URL can replace the file again until then.
+
+`storageHandler` serves a file with the content type it was uploaded with, plus `content-security-policy: sandbox` and `x-content-type-options: nosniff`, so an uploaded HTML file cannot run as a page of your app. R2 serves its signed URLs from its own host.
+
+The disk adapter makes its files readable by their owner only. It expects one server process per folder: a second process, or a crash in the middle of a write, can leave a `.data` or `.tmp` file that is never listed or served and can be deleted by hand.
 
 The database and storage are independent on purpose. A `file` field is a string key, deleting a row never deletes a file, and your app decides when a file goes. Hooks have the storage, so one line does it:
 
@@ -632,7 +640,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-485 tests pass on Node and 366 on Bun. On a local D1 and R2, 349 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
+508 tests pass on Node and 389 on Bun. On a local D1 and R2, 350 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL

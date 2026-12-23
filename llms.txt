@@ -244,9 +244,10 @@ up (say in `afterDelete`, `ctx.platform.storage?.delete(key)`). User files move 
 ```ts
 // file: files.ts
 import { memoryStorage } from "aerie/storage"; // or r2Storage (aerie/storage/r2), fsStorage (aerie/storage/fs)
-const files = memoryStorage().scope("users/ann"); // a scope cannot reach outside its prefix
-export const up = await files.signUpload("cv", { contentType: "application/pdf" }); // client: fetch(url, { method, headers, body })
-export const info = await files.head("cv"); // after the upload: it landed; check info.value.size
+const files = memoryStorage({ maxBytes: 10_000_000 }).scope("users/ann"); // a scope cannot reach outside its prefix
+export const up = await files.signUpload("cv", { contentType: "application/pdf" }); // check up.ok, then send up.value to the client
+// client: const { url, method, headers } = up.value; await fetch(url, { method, headers, body: file });
+export const info = await files.head("cv"); // after the client's PUT. `not-found`: not sent yet. Else check info.value.size
 export const down = await files.signDownload("cv", { downloadName: "cv.pdf" }); // client: GET down.value.url
 ```
 
@@ -258,4 +259,5 @@ export const down = await files.signDownload("cv", { downloadName: "cv.pdf" }); 
 | `list({ prefix?, cursor?, limit? })` | `{ items, nextCursor }`, limit 1 to 200, default 50 |
 
 - Storage error kinds: `invalid-key`, `invalid`, `not-found`, `too-large`, `signing-not-configured`, `backend`.
-- Memory and disk URLs are served by `storageHandler(storage)`, mounted at `baseUrl`. R2 cannot cap a signed upload.
+- On an error: a bad key or option is the caller's to fix (400), a missing file is 404, too large is 413, and the last two kinds are the server's (500): give the adapter its signing values, or try again. `error.message` says what to change.
+- Memory and disk URLs are served by `storageHandler(storage)`, mounted at `baseUrl`. R2 cannot cap a signed upload: sign an exact `size`, or check `head` and delete what is too big. A key has no `..`, `//`, leading `/` or backslash.

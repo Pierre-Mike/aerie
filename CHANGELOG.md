@@ -6,6 +6,8 @@
 
 - `fsStorage` joined keys to its folder with no check, so a key holding `..` could read, write or delete files outside it. Every adapter now refuses such keys, and the disk adapter names files by a hash of the key and does not follow symlinks in its folder.
 
+- Storage content types must be visible ASCII and metadata names `a-z`, `0-9`, `-` and `_`, on every adapter. The disk adapter makes its files readable by their owner only. A scoped storage holds no reference to the storage around it.
+
 ### Added
 
 - `aerie/storage`: one storage contract (`put`, `get`, `head`, `list`, `delete`, `signUpload`, `signDownload`, `scope`) with adapters for memory, disk (`aerie/storage/fs`) and R2 (`aerie/storage/r2`), and `storageHandler` to serve the signed URLs of memory and disk. It does not import the database side. The same test suite runs on all three.
