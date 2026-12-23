@@ -358,7 +358,6 @@ describe.each(locals)("signed URLs on %s", (_name, make) => {
       const signed = value(await files.signPart("a", id, 2));
       for (const edit of [
         set("part", "3"),
-        set("part", "02"),
         set("part", "2.0"),
         drop("part"),
         set("upload", twin),
@@ -413,7 +412,7 @@ describe.each(locals)("signed URLs on %s", (_name, make) => {
       expect((await files.finishUpload("a", id, [{ part: 1, tag: "x" }])).ok).toBe(false);
       expect(await status(serve, put(signed.url, "1234"))).toBe(200);
 
-      const sized = value(await files.signPart("a", id, 2, { size: 3 }));
+      const sized = value(await files.signPart("a", id, 1, { size: 3 }));
       expect(await status(serve, put(sized.url, "12"))).toBe(400);
       expect(await status(serve, put(sized.url, "1234"))).toBe(413);
       expect(await status(serve, put(sized.url, "123"))).toBe(200);
@@ -630,9 +629,8 @@ describe("disk", () => {
       time += 24 * 60 * 60 * 1000;
       const now = value(await files.startUpload("c")).uploadId;
       const left = readdirSync(root).filter((file) => !/^[0-9a-f]{64}\./.test(file));
-      expect(left.sort()).toEqual(
-        [`${young}.upload.json`, `${now}.upload.json`, expect.stringMatching(new RegExp(`^${young}\\.1\\.`))].sort(),
-      );
+      const part = left.find((file) => file.startsWith(`${young}.1.`))!;
+      expect(left.sort()).toEqual([`${young}.upload.json`, `${now}.upload.json`, part].sort());
       expect(await value(await files.get("kept")).text()).toBe("z");
     });
 

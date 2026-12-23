@@ -295,19 +295,25 @@ export function storageContract(name: string, make: MakeStorage, { sendPart, min
     });
 
     it("signs a part for the key in its scope, and checks what it is asked", async () => {
-      const s = (await make({ maxBytes: 100 })).scope("users/alice");
+      const open = (await make()).scope("users/alice");
       const before = Math.floor(Date.now() / 1000) * 1000;
-      const signed = value(await s.signPart("a b.bin", "an-upload-id", 7));
+      const signed = value(await open.signPart("a b.bin", "an-upload-id", 10_000));
       expect([signed.method, signed.headers]).toEqual(["PUT", {}]);
       expect(new URL(signed.url).pathname).toContain("/users/alice/a%20b.bin");
       const lasts = Date.parse(signed.expiresAt) - before;
       expect(lasts >= 900_000 && lasts < 930_000).toBe(true);
+      const s = (await make({ maxBytes: 100 })).scope("users/alice");
       for (const expiresIn of [0, -1, 1.5, 604_801]) {
         expect(kind(await s.signPart("a", "an-upload-id", 1, { expiresIn }))).toBe("invalid");
       }
       for (const size of [-1, 1.5, NaN]) expect(kind(await s.signPart("a", "an-upload-id", 1, { size }))).toBe("invalid");
       expect(kind(await s.signPart("a", "an-upload-id", 1, { size: 100 }))).toBe("ok");
       expect(kind(await s.signPart("a", "an-upload-id", 1, { size: 101 }))).toBe("too-large");
+      // 100 bytes fit in one part, so there is no second one to sign.
+      expect(kind(await s.signPart("a", "an-upload-id", 2))).toBe("too-large");
+      const two = await make({ maxBytes: 5 * MIB });
+      expect(kind(await two.signPart("a", "an-upload-id", 2))).toBe("ok");
+      expect(kind(await two.signPart("a", "an-upload-id", 3))).toBe("too-large");
     });
 
     it("checks the content type and metadata of an upload as put does", async () => {

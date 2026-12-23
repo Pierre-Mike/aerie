@@ -1,5 +1,7 @@
 // Cloudflare R2: the binding for calls made by the server, presigned URLs on
-// R2's S3 API for bytes moved by the client.
+// R2's S3 API for bytes moved by the client. An upload in parts is started,
+// finished and cancelled through the binding, and its parts go to presigned
+// `UploadPart` URLs: R2 takes one upload from both sides.
 //
 //   r2Storage(env.FILES, {
 //     accountId: env.R2_ACCOUNT_ID, bucketName: "files",
@@ -11,6 +13,7 @@ import {
   collect,
   contentDisposition,
   createStorage,
+  PART_SIZES,
   type FileInfo,
   type FileSummary,
   type Signer,
@@ -66,6 +69,20 @@ function r2Signer({ accountId, bucketName, accessKeyId, secretAccessKey, now = D
       const url = await presignUrl({ ...base, method: "GET", path: `/${bucketName}/${key}`, query, expiresIn, now });
       return { url, expiresAt };
     },
+    // S3's UploadPart: a PUT on the key with the part number and the upload id, both signed.
+    async part(key, { uploadId, part, expiresIn, size }) {
+      const { now, expiresAt } = times(expiresIn);
+      const url = await presignUrl({
+        ...base,
+        method: "PUT",
+        path: `/${bucketName}/${key}`,
+        query: { partNumber: String(part), uploadId },
+        headers: size === undefined ? {} : { "content-length": String(size) },
+        expiresIn,
+        now,
+      });
+      return { url, method: "PUT", headers: {}, expiresAt };
+    },
   };
 }
 
@@ -74,6 +91,15 @@ const summary = (object: R2Object): FileSummary => {
   return { key: object.key, size: object.size, ...(contentType !== undefined && { contentType }) };
 };
 const info = (object: R2Object): FileInfo => ({ ...summary(object), metadata: { ...object.customMetadata } });
+
+// The number R2 ends a binding error with, as in "... does not exist. (10024)".
+const errorCode = (error: unknown) => Number(/\((\d+)\)$/.exec(error instanceof Error ? error.message : "")?.[1]);
+const NO_SUCH_UPLOAD = 10024;
+const PART_ERRORS: Record<number, string> = {
+  10025: "one of them was not sent, or was sent again since: send it and use the ETag of that response",
+  10011: `one of them is too small: ${PART_SIZES}`,
+  10048: `their sizes do not fit: ${PART_SIZES}`,
+};
 
 /** Without the four signing values, `signUpload` and `signDownload` fail and the rest works. */
 export function r2Storage(bucket: R2Bucket, opts: R2StorageOpts = {}): Storage {
@@ -119,6 +145,40 @@ export function r2Storage(bucket: R2Bucket, opts: R2StorageOpts = {}): Storage {
       },
       async delete(key) {
         await bucket.delete(key);
+      },
+      async startUpload(key, { contentType, metadata }) {
+        const upload = await bucket.createMultipartUpload(key, {
+          customMetadata: metadata,
+          ...(contentType !== undefined && { httpMetadata: { contentType } }),
+        });
+        return upload.uploadId;
+      },
+      async finishUpload(key, uploadId, parts, maxBytes) {
+        let object: R2Object;
+        try {
+          const sent = parts.map(({ part, tag }) => ({ partNumber: part, etag: tag }));
+          object = await bucket.resumeMultipartUpload(key, uploadId).complete(sent);
+        } catch (error) {
+          const code = errorCode(error);
+          if (code === NO_SUCH_UPLOAD) return { refused: "not-found" };
+          const why = PART_ERRORS[code];
+          if (why !== undefined) return { refused: "invalid", why };
+          throw error;
+        }
+        // R2 tells the size only once the parts are joined, so a file over the
+        // limit is removed here, and with it what the key held before.
+        if (maxBytes !== undefined && object.size > maxBytes) {
+          await bucket.delete(key);
+          return { refused: "too-large" };
+        }
+        return summary(object);
+      },
+      async cancelUpload(key, uploadId) {
+        try {
+          await bucket.resumeMultipartUpload(key, uploadId).abort();
+        } catch (error) {
+          if (errorCode(error) !== NO_SUCH_UPLOAD) throw error;
+        }
       },
     },
     r2Signer(opts),
