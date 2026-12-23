@@ -674,6 +674,8 @@ bunx drizzle-kit push        # applies to D1 / SQLite / Postgres
 
 Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relations, the typed client. Same approach works against any Drizzle-supported DB. End-to-end runnable example in [`samples/posts/`](./samples/posts/); a Cloudflare Workers app is in [`samples/worker/`](./samples/worker/).
 
+For an app split into features, we keep each table beside its entity in one manifest per feature: see [One manifest per slice](./PRINCIPLES.md#10-one-manifest-per-slice).
+
 ## Status
 
 525 tests pass on Node and 403 on Bun. On a local D1 and R2, 363 pass: the storage contract on an R2 bucket, the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
