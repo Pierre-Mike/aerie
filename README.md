@@ -200,7 +200,7 @@ export const myOrders = defineRoute({
 });
 ```
 
-The single-object config shown at the top keeps working. There, hooks and routes without `uses` get every entity.
+An empty list, `uses: []`, means no other entities: a route's store then holds none. The single-object config shown at the top keeps working. There, hooks and routes without `uses` get every entity.
 
 ## Adapters
 
@@ -277,7 +277,7 @@ if (res.ok) {
 
 | Option | Meaning |
 |---|---|
-| `where` | A value means equality; `{ in: [...] }`, `gt`, `gte`, `lt`, `lte` otherwise. All conditions are joined with AND. `null` finds unset optional fields. Bools take equality and `in`. An empty `in` matches nothing; a condition that is `undefined` is left out |
+| `where` | A value means equality; `{ in: [...] }`, `gt`, `gte`, `lt`, `lte` otherwise. All conditions are joined with AND. `null` (or `{ null: true }`) finds unset optional fields, `{ null: false }` the set ones. Bools take equality, `in` and `null`. An empty `in` matches nothing; a condition that is `undefined` is left out |
 | `orderBy` | One field, `"title"` ascending or `"-title"` descending, with `id` as tie-breaker. Default `"id"` |
 | `limit` | Default 50, at most 200. Anything else is `invalid` |
 | `cursor` | The `nextCursor` of the page before, with the same `orderBy`. Anything else is `invalid` |
@@ -290,6 +290,7 @@ On the routes the same options are query parameters, and the body is `{ "rows": 
 GET /api/orders?where[status]=paid&where[total][gte]=100&orderBy=-createdAt&limit=20
 GET /api/orders?where[buyerId][in]=alice&where[buyerId][in]=bob&include=buyer&cursor=WyJp...
 GET /api/orders?where[note][null]=true          # the field is not set
+GET /api/orders?where[note][null]=false         # the field is set
 GET /api/orders?where[buyerId][none]=true       # an empty `in`: no rows (only `true`, and not beside `in`)
 ```
 
@@ -299,7 +300,7 @@ Values are converted by field type (`int`, and `true` / `false` for `bool`). Par
 
 A `read` rule of these shapes becomes part of the query, with every value bound as a parameter:
 
-- `row.<field> <op> auth.<path>` or `row.<field> <op> <literal>`, either way round, with `==`, `!=`, `<`, `<=`, `>`, `>=`
+- `row.<field> <op> auth.<path>` or `row.<field> <op> <literal>` (a number may be negative: `row.balance > -100`), either way round, with `==`, `!=`, `<`, `<=`, `>`, `>=`
 - `&&` and `||` of those, including parts that only read `auth`, such as `auth.role == 'admin' || row.ownerId == auth.userId`
 
 Any other rule is checked in memory: the table is read in batches (100 rows, then doubling up to 10,000) until the page is full, so paging stays correct but a rule that rejects most rows reads most of the table in one call. That includes `!`, a bare `row.published`, comparing two row fields, comparing a field with a value of another type (`row.done == 1` on a bool), and ranges on strings that hold characters from U+D800 up (such as emoji). The compiled clause assumes SQLite's default text comparison, so do not declare `COLLATE NOCASE` on a column a rule reads.
@@ -441,7 +442,7 @@ if (res.ok) res.value;                               // the line; both rows are 
 | carries on after a `create`, `update` or `delete` came back failed | roll back | rejects with `TransactionError`; its `cause` is the write's error |
 
 - A transaction commits only if every write in it succeeded. Return a failed `Result` to hand it to the caller; if you ignore it, nothing is saved and `transaction` rejects. There is no way to try a write and keep going, so check first with `get` or `list` (a failed read is fine).
-- Inside the block use `tx`, and inside a hook `ctx.store` or `ctx.platform.db`. On SQLite the outer `store` and `platform.db` throw `TransactionError` there, even in a call you do not await (which then shows up as an unhandled rejection). D1 catches less, see below.
+- Inside the block use `tx`, and inside a hook `ctx.store` or `ctx.platform.db`. A call on the outer `store` there is refused with `TransactionError` and the whole transaction rejects with it, whether the call was awaited, caught or neither. On SQLite a query on `platform.db` there throws `TransactionError` too; one you do not await still shows up as an unhandled rejection, which can stop a Node process. D1 catches less, see below.
 - `await` every call. A block that returns while one is still running is rolled back and rejects, and `tx` throws once the block has ended.
 - Transactions do not nest, and no entity can be named `transaction`. A scoped store (`store.only(...)`) gives a `tx` with the same scope.
 
@@ -453,7 +454,7 @@ Each single `create`, `update` and `delete` is a transaction of its own, hooks i
 | `cloudflare` (D1) | `"batch"` | writes wait, then go as one D1 batch. Nobody waits; a row changed meanwhile is a `conflict` | atomic, the same way |
 | your own `Platform` that says nothing | `"none"` | rejects with `TransactionError` before the block runs | not atomic: a throwing `afterCreate` leaves the row |
 
-A `Platform` you write yourself with one shared connection also needs `isolate` (see `src/adapters/sqlite-guard.ts`), or a query on the outer `db` inside a block hangs.
+A `Platform` you write yourself with one shared connection also needs `isolate(block)`: it runs the block and makes a query on the outer `db` from inside it throw, or that query hangs. The two SQLite adapters do this already; no helper for your own is exported.
 
 ### Transactions on D1
 
@@ -461,7 +462,7 @@ D1 has atomic batches and no interactive transactions, so aerie runs a transacti
 
 1. The block runs, and its checks (validation, row rules, relations, hooks) run in JavaScript as on SQLite. Each write is queued, not sent.
 2. Every row read by id gets a guard in the batch: the row is still exactly what was read. Every `belongsTo` target gets one: the row exists. A failed guard aborts the whole batch.
-3. At each of the first 25 writes, the queue plus that write is tried in a batch that is always undone (the probe), so a unique conflict or a NOT NULL refusal comes back from the write, as on SQLite.
+3. At each of the first 25 writes (`probeLimit`), the queue plus that write is tried in a batch that is always undone (the probe), so a unique conflict or a NOT NULL refusal comes back from the write, as on SQLite.
 4. When the block returns, guards and writes are sent as one batch. All of them land, or none.
 
 What a block that commits can rely on: all of its writes landed together, every row it read by id through `tx` or wrote to was at the commit exactly what it read (every column, blobs included), and every `belongsTo` target it checked was still there. So a read-modify-write of a row by id loses no update, and a row rule that passed still held for the row that was written.
@@ -478,12 +479,12 @@ How this differs from SQLite:
 - **`list` and `include` do not see waiting writes.** `get` by id does. A `list`, or an `include` of a table, that the block has already written to rejects with `TransactionError`, also in a hook: an `afterCreate` that lists its own entity fails on D1. Query before writing.
 - **`update` returns the row as computed**, the stored row with your patch, not a re-read. What a trigger or the column's type would change is not in it. A row the block created reads back with `null` in the columns you left out, even where the table has an SQL default. Triggers and cascading deletes are not visible until the commit: after the block deleted a parent, a child that the cascade will remove is still read, and an update of it reports success and writes nothing.
 - **A block that only reads** sends no batch, and its reads are not one snapshot.
-- **Hooks write through `ctx.store`**, which joins the batch. `ctx.platform.db` is read-only there: a write through it throws `TransactionError`, raw SQL that does not start with `select` included. It does not see waiting writes, so an `afterCreate` does not find its own new row there (`ctx.store` gets it by id), and what it reads is not guarded.
+- **Hooks write through `ctx.store`**, which joins the batch. `ctx.platform.db` is read-only there: it takes one `SELECT` at a time (`WITH ... SELECT` too), and anything else throws `TransactionError`, a second statement after a `;` included. This catches mistakes and is not a wall: `executeQuery` with SQL compiled elsewhere (`CompiledQuery.raw`, or a query compiled on another `Kysely`) skips the check, and so does everything on `ctx.platform.db.withoutPlugins()`. It does not see waiting writes, so an `afterCreate` does not find its own new row there (`ctx.store` gets it by id), and what it reads is not guarded.
 - **The outer `platform.db` is not caught.** A query on it inside a block or a hook runs at once and is not rolled back. The outer `store` throws there if the Worker has the `nodejs_compat` or `nodejs_als` flag; without one it also runs at once, on its own.
 - **After hooks run before the commit**, which can still fail if a guard does. So an email sent or a file written by an `afterCreate`, `afterUpdate` or `afterDelete` can be for a write that then comes back as `conflict` and was never saved. On SQLite a hook's side effect can also outlive a rollback, but only when a later step throws; on D1 another request is enough. Do such work after the write returned `ok`, not in a hook.
 - **A value that cannot be compared stops the write.** An integer beyond 2^53 that a JavaScript number cannot hold exactly loses digits when read, so a row holding one cannot be checked: every write to it, and every block that read it, is refused with `conflict` (the message says so). Fields of type `int` never hold one; a column filled by other code can.
 
-The probe costs one round trip per write (none for a single write with no after hook), and each one sends the guards and the whole queue again. So only the first 25 writes of a block are probed. From the 26th on, and for every write with the probe off (`cloudflarePlatform(env.DB, env.BUCKET, { probe: false })`), a conflict shows only at the commit: the write reports success, its after hooks run, and the block rejects (a single write still returns the failed `Result`). Statements sent by a block that reads one row and then makes n creates, measured in `tests/unit-isolation.test.ts`:
+The probe costs one round trip per write (none for a single write with no after hook), and each one sends the guards and the whole queue again. So only the first 25 writes of a block are probed; `cloudflarePlatform(env.DB, env.BUCKET, { probeLimit: 50 })` (or `Platform.probeLimit`) changes the number. Past it, and for every write with the probe off (`cloudflarePlatform(env.DB, env.BUCKET, { probe: false })`), a conflict shows only at the commit: the write reports success, its after hooks run, and the block rejects (a single write still returns the failed `Result`). Statements sent by a block that reads one row and then makes n creates, measured in `tests/unit-isolation.test.ts`:
 
 | Writes | Probe on: batches, statements | Probe off: batches, statements |
 |---|---|---|

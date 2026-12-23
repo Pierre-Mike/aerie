@@ -7,8 +7,8 @@ import type { Platform, Storage } from "../engine/platform.ts";
 export function cloudflarePlatform<DB>(
   d1: D1Database,
   r2?: R2Bucket,
-  /** See `Platform.probe`. */
-  opts: { probe?: boolean } = {},
+  /** See `Platform.probe` and `Platform.probeLimit`. */
+  opts: { probe?: boolean; probeLimit?: number } = {},
 ): Platform<DB> {
   return {
     db: new Kysely<DB>({ dialect: new D1Dialect({ database: d1 }) }),
@@ -18,6 +18,7 @@ export function cloudflarePlatform<DB>(
     transactions: "batch",
     batch: (statements) => d1.batch(statements.map((s) => d1.prepare(s.sql).bind(...s.parameters))),
     probe: opts.probe,
+    probeLimit: opts.probeLimit,
   };
 }
 

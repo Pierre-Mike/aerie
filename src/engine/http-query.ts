@@ -6,6 +6,7 @@
 //   ?where[id][none]=true       an empty `in` list: matches nothing. Only
 //                               `true`, and not beside `in`; else it is invalid
 //   ?where[note][null]=true     the field is not set
+//   ?where[note][null]=false    the field is set
 //   ?orderBy=-createdAt&limit=20&cursor=...
 //
 // Strings are converted by field type. Nothing is rejected here: whatever makes
@@ -48,18 +49,17 @@ function parseWhere(params: URLSearchParams, entity: EntityDef): Row {
 
 function filterFor(ops: Map<string, string[]>, type: FieldType | undefined): unknown {
   const plain = ops.get("");
-  const unset = ops.get("null");
-  // Equality and "is null" stand alone. A repeat or a mix becomes a list, which
-  // the store rejects as the wrong type.
-  if (plain || unset) {
-    if (ops.size === 1 && plain?.length === 1) return coerce(type, plain[0]!);
-    if (ops.size === 1 && unset?.join() === "true") return null;
+  // Equality stands alone. A repeat or a mix becomes a list, which the store
+  // rejects as the wrong type.
+  if (plain) {
+    if (ops.size === 1 && plain.length === 1) return coerce(type, plain[0]!);
     return [...ops.values()].flat();
   }
   const filter = [...ops].map(([op, values]) => {
     // Anything else is passed on as `none`, which the store names as unknown.
     if (op === "none" && values.join() === "true" && !ops.has("in")) return ["in", []];
-    const converted = values.map((v) => coerce(type, v));
+    // `null` is about the field, not a value of it, so its flag is read as a bool.
+    const converted = values.map((v) => coerce(op === "null" ? "bool" : type, v));
     if (op === "in") return ["in", converted];
     return [op, converted.length === 1 ? converted[0] : converted];
   });

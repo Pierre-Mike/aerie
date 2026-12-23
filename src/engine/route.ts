@@ -9,12 +9,13 @@ import { evaluate } from "./policy.ts";
 
 type App = Hono<{ Variables: Vars }>;
 
-type StoreFor<U extends readonly Entity[]> = U extends readonly []
-  ? AnyStore
-  : Store<DbOfList<U>>;
+/** Every entity, untyped, when `uses` is left out; else those it names, none for `[]`. */
+type StoreFor<U extends readonly Entity[] | undefined> = U extends readonly Entity[]
+  ? Store<DbOfList<U>>
+  : AnyStore;
 
 /** Identity helper that infers the handler's body and, from `uses`, its store. */
-export function defineRoute<B = undefined, const U extends readonly Entity[] = []>(
+export function defineRoute<B = undefined, const U extends readonly Entity[] | undefined = undefined>(
   def: RouteDef<B, StoreFor<U>> & { uses?: U },
 ): RouteDef<B, any> {
   return def;

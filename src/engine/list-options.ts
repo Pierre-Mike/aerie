@@ -9,12 +9,15 @@ export const MAX_LIMIT = 200;
 
 type Range = { gt?: unknown; gte?: unknown; lt?: unknown; lte?: unknown };
 
-/** A value means equality. Bools have no ranges. `null` finds unset optional fields. */
+/**
+ * A value means equality. Bools have no ranges. `null` finds unset optional
+ * fields, and `{ null: false }` the set ones.
+ */
 export type Filter<V> =
   | Exclude<V, undefined>
   | ([NonNullable<V>] extends [boolean]
-      ? { in?: readonly NonNullable<V>[] }
-      : { in?: readonly NonNullable<V>[] } & { [K in keyof Range]?: NonNullable<V> });
+      ? { in?: readonly NonNullable<V>[]; null?: boolean }
+      : { in?: readonly NonNullable<V>[]; null?: boolean } & { [K in keyof Range]?: NonNullable<V> });
 
 type Column<R> = keyof R & string;
 
@@ -37,7 +40,7 @@ export type ListQuery<R> = {
 /** `nextCursor` is `null` on the last page. */
 export type Page<R> = { rows: R[]; nextCursor: string | null };
 
-export type Op = "eq" | "in" | keyof Range;
+export type Op = "eq" | "in" | "null" | keyof Range;
 /** Values are in stored form (bools are 1 or 0). */
 export type Condition = { field: string; op: Op; value: unknown };
 export type Sort = { field: string; desc: boolean };
@@ -57,7 +60,7 @@ export type Parsed =
 
 type Report = (name: string, problem: string, message?: string) => void;
 
-const OPS: readonly string[] = ["in", "gt", "gte", "lt", "lte"];
+const OPS: readonly string[] = ["in", "null", "gt", "gte", "lt", "lte"];
 
 /** Check the options of a `list` call, collecting every bad one. */
 export function parseList(columns: Columns, query: ListQuery<Record<string, unknown>>): Parsed {
@@ -109,6 +112,14 @@ function addCondition(
   value: unknown,
   report: Report,
 ): void {
+  if (op === "null") {
+    if (typeof value !== "boolean") return report(field, "expected true or false for 'null'");
+    // Like `field: null`, looking for unset values is for optional fields.
+    const problem = value ? valueProblem(column.type, column.required, null) : null;
+    if (problem) return report(field, problem);
+    into.push({ field, op, value });
+    return;
+  }
   if (column.type === "bool" && op !== "eq" && op !== "in") {
     return report(field, `has no '${op}' for bool`);
   }

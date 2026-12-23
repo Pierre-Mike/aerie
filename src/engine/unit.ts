@@ -12,7 +12,7 @@
 //   - The probe sends the same plus the next write plus a statement that always
 //     fails. Nothing is kept, and the error says whether the write would work, so
 //     a unique conflict comes back at the write, before any after hook. Each
-//     probe resends the queue, so only the first PROBED_WRITES writes get one.
+//     probe resends the queue, so only the first writes get one (`probeLimit`).
 //
 // A guard is named by its error: SQLite's "bad JSON path" message quotes the
 // path, and the path is the guard's tag. A tag holds a random name made for this
@@ -30,6 +30,7 @@ import { sql, type KyselyPlugin, type RawBuilder } from "kysely";
 import type { Platform } from "./platform.ts";
 import type { DynDb, Row, Session } from "./session.ts";
 import { TransactionError } from "./errors.ts";
+import { isOneRead } from "./read-sql.ts";
 
 export type Batch = NonNullable<Platform["batch"]>;
 type Statement = Parameters<Batch>[0][number];
@@ -44,8 +45,8 @@ export class GuardError extends Error {
   }
 }
 
-/** How many writes of one unit are probed. Write k resends the k - 1 before it. */
-export const PROBED_WRITES = 25;
+/** How many writes of one unit are probed by default. Write k resends the k - 1 before it. */
+const PROBED_WRITES = 25;
 /** What the error of `raise` looks like when the tag in it is lost or unknown. */
 const RAISED = /JSON path|integer overflow/i;
 /**
@@ -60,19 +61,23 @@ const raise = (tag: string) => sql`coalesce(json_extract('{}', ${tag}), abs(-922
  */
 const GUARD_COLUMNS = 40;
 
-/** Hooks' `ctx.platform.db`: a raw write cannot join the batch, so it is refused. */
-const readOnly: KyselyPlugin = {
-  transformQuery: ({ node }) => {
-    if (node.kind === "SelectQueryNode") return node;
-    const raw = node as { kind: string; sqlFragments?: readonly string[] };
-    if (raw.kind === "RawNode" && /^\s*select\b/i.test(raw.sqlFragments?.[0] ?? "")) return node;
+/**
+ * Hooks' `ctx.platform.db`: a raw write cannot join the batch, so only one read
+ * at a time goes through. The compiled SQL is checked, raw parts included. It
+ * catches mistakes and is not a wall: `executeQuery` with SQL compiled
+ * elsewhere does not pass through a plugin, and `withoutPlugins()` drops this one.
+ */
+const readOnly = (db: DynDb): KyselyPlugin => ({
+  transformQuery: ({ node, queryId }) => {
+    const reading = node.kind === "SelectQueryNode" || node.kind === "RawNode";
+    if (reading && isOneRead(db.getExecutor().compileQuery(node, queryId).sql)) return node;
     throw new TransactionError(
       "only reads can go through ctx.platform.db on this platform, where a transaction is one batch: " +
-        "write through ctx.store",
+        "one SELECT at a time, and write through ctx.store",
     );
   },
   transformResult: async ({ result }) => result,
-};
+});
 
 /**
  * A value read from a column, as a parameter that compares equal to it. A blob
@@ -116,8 +121,9 @@ export class Unit implements Session {
     private readonly base: DynDb,
     private readonly batch: Batch,
     private readonly probing: boolean,
+    private readonly probeLimit: number = PROBED_WRITES,
   ) {
-    this.db = base.withPlugin(readOnly).withPlugin({
+    this.db = base.withPlugin(readOnly(base)).withPlugin({
       transformQuery: ({ node }) => {
         this.assertOpen();
         return node;
@@ -231,7 +237,7 @@ export class Unit implements Session {
     const taken = this.turn.then(async () => {
       this.assertOpen();
       // The commit of a last write says what a probe would.
-      if (this.probing && !last && this.probed < PROBED_WRITES) {
+      if (this.probing && !last && this.probed < this.probeLimit) {
         this.probed++;
         await this.probe(statement);
       }
@@ -281,7 +287,10 @@ export class Unit implements Session {
       then 1 else ${raise(tag)} end as ok`.compile(this.base);
   }
 
-  /** "The row is still exactly what I read." `is` also matches NULL with NULL. */
+  /**
+   * "The row is still exactly what I read." `is` also matches NULL with NULL, and
+   * `collate binary` keeps a NOCASE or RTRIM column from calling a change equal.
+   */
   private guardSnapshot(table: string, row: Row): void {
     const columns = Object.keys(row).filter((column) => column !== "id");
     const lossy = columns.filter((column) => inexact(row[column]));
@@ -293,7 +302,7 @@ export class Unit implements Session {
     for (let from = 0; from === 0 || from < columns.length; from += GUARD_COLUMNS) {
       const same = columns
         .slice(from, from + GUARD_COLUMNS)
-        .map((c) => sql`${sql.ref(c)} is ${comparable(table, c, row[c])}`);
+        .map((c) => sql`${sql.ref(c)} is ${comparable(table, c, row[c])} collate binary`);
       const conditions = [sql`${sql.ref("id")} = ${row["id"]}`, ...same];
       this.snapshots.push(this.guard(table, conditions, { kind: "conflict", message }));
     }

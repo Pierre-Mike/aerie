@@ -46,7 +46,7 @@ function setup(opts: { hooks?: Hooks<any>; probe?: boolean; rename?: ((message: 
     CREATE TABLE children (id TEXT PRIMARY KEY, name TEXT NOT NULL,
       parentId TEXT NOT NULL REFERENCES parents(id) ON DELETE CASCADE);
     CREATE TABLE things (id TEXT PRIMARY KEY, name TEXT NOT NULL,
-      i INTEGER, f REAL, t TEXT, b BLOB, x);
+      i INTEGER, f REAL, t TEXT, b BLOB, x, c TEXT COLLATE NOCASE, r TEXT COLLATE RTRIM);
   `);
   const inner = inMode(platform, "batch");
   const batches: Sent[] = [];
@@ -423,6 +423,9 @@ describe("isolation: a guard compares every column", () => {
     ["b", "x'00ff10'", "NULL"],
     ["b", "x''", "x'00'"],
     ["name", "'n'", "'m'"],
+    // Columns that compare loosely: a change their collation calls equal is still a change.
+    ["c", "'abc'", "'ABC'"],
+    ["r", "'abc'", "'abc '"],
   ];
 
   it("a row that did not change never conflicts, whatever its values", async () => {
@@ -616,6 +619,36 @@ describe("isolation: errors that are not recognised fail closed", () => {
     expect(error.message).toContain("aerie:guard:0");
     expect(await all("things")).toMatchObject([{ id: thing.id }]);
     expect(await all("counters")).toHaveLength(1);
+  });
+});
+
+describe("isolation: how many writes are probed", () => {
+  it("`probeLimit` sets it, 25 when left out", async () => {
+    const batchesFor = async (probeLimit: number | undefined, writes: number) => {
+      const { platform, batches } = setup();
+      const store = createStore<DB>(config(), { ...platform, probeLimit });
+      await store.transaction(async (tx: TxStore<DB>) => {
+        for (let i = 0; i < writes; i++) await tx.things.create({ name: `t${i}` }, system);
+      });
+      return batches.length; // the probes, and the commit
+    };
+    expect(await batchesFor(0, 4)).toBe(1);
+    expect(await batchesFor(2, 4)).toBe(3);
+    expect(await batchesFor(undefined, 27)).toBe(26);
+    if (!onD1) expect(await batchesFor(40, 42)).toBe(41);
+  });
+
+  it("NaN or a negative `probeLimit` means the default, not zero", async () => {
+    const batchesFor = async (probeLimit: number) => {
+      const { platform, batches } = setup();
+      const store = createStore<DB>(config(), { ...platform, probeLimit });
+      await store.transaction(async (tx: TxStore<DB>) => {
+        for (let i = 0; i < 27; i++) await tx.things.create({ name: `t${i}` }, system);
+      });
+      return batches.length; // 25 probes, and the commit
+    };
+    expect(await batchesFor(Number.NaN)).toBe(26);
+    expect(await batchesFor(-1)).toBe(26);
   });
 });
 

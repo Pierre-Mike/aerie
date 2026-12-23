@@ -26,7 +26,7 @@ import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
 import { compileRule, type SqlFilter } from "./rule-sql.ts";
 import { expandIncludes } from "./include.ts";
-import { TransactionError, transactionsOf, type Scope } from "./transaction.ts";
+import { TransactionError, transactionsOf, type Scope, type Transactions } from "./transaction.ts";
 import { GuardError } from "./unit.ts";
 import { kyselySession, type DynDb, type Row, type Session } from "./session.ts";
 
@@ -150,6 +150,8 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // validation handles shape. Callers keep strict types through `Store<DB>`.
   const db = platform.db as unknown as DynDb;
   const codecs = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, boolCodec(e)]));
+  // What depends on the config alone is worked out here, once, not per transaction.
+  const shapes = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, shapeOf(e)]));
   const transactions = transactionsOf(platform, (error) => {
     const table = failedTable(error) ?? "";
     return refusalOf(error, Object.hasOwn(cfg.entities, table) ? cfg.entities[table] : undefined);
@@ -165,7 +167,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
       if (name === "only" || name === "transaction") {
         throw new Error(`'${name}' is a store method and cannot name an entity`);
       }
-      const built = entityStore(name, entity, cfg.entities, session, store, codecs, (write) =>
+      const built = entityStore(name, entity, shapes.get(name)!, cfg.entities, session, store, codecs, (write) =>
         atomic(name, writes, write),
       );
       writes[name] = built.writes;
@@ -199,16 +201,20 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
     );
   };
 
-  const { store } = bind(kyselySession(db), single, (names) => async (block) => {
+  const begin = async (names: string[], block: (tx: any) => any) => {
     if (!transactions) {
       throw new TransactionError(
         "transactions are not supported on this adapter: nothing ran. " +
           "Make the writes one by one and undo the earlier ones yourself if a later one fails",
       );
     }
-    transactions.refuseInside?.();
     return transactions.run((session, scope) => block(bindTx(session, scope).store.only(...names)));
-  });
+  };
+  const { store } = bind(
+    kyselySession(db),
+    single,
+    (names) => (block) => transactions?.refuseInside?.() ?? begin(names, block),
+  );
   // Checked here as well as in `defineConfig`, so the single-object config
   // fails at startup too, not later inside a hook.
   for (const [name, entity] of Object.entries(cfg.entities)) {
@@ -241,14 +247,13 @@ function tracked(name: string, api: EntityStore<Row>, scope: Scope): EntityStore
   };
 }
 
-/** An outer entity store that throws when used from inside a transaction block. */
-function outer(api: EntityStore<Row>, refuseInside: () => void): EntityStore<Row> {
+/** An outer entity store that refuses to be used from inside a transaction block. */
+function outer(api: EntityStore<Row>, refuseInside: NonNullable<Transactions["refuseInside"]>): EntityStore<Row> {
+  // Not `async`: that would wrap the refusal in a promise nothing handles.
   const refusing =
     <A extends unknown[], T>(call: (...args: A) => Promise<T>) =>
-    async (...args: A): Promise<T> => {
-      refuseInside();
-      return call(...args);
-    };
+    (...args: A): Promise<T> =>
+      refuseInside() ?? call(...args);
   return {
     create: refusing(api.create),
     get: refusing(api.get),
@@ -316,9 +321,18 @@ function boolCodec(entity: EntityDef): Codec {
   };
 }
 
+/** The columns of an entity, and a row with each of them null. */
+function shapeOf(entity: EntityDef) {
+  const columns = columnsOf(entity);
+  /** Every column the config knows, so a row not yet in the database has no gaps. */
+  const blank: Row = Object.fromEntries([...columns.keys()].map((column) => [column, null]));
+  return { columns, blank };
+}
+
 function entityStore(
   name: string,
   entity: EntityDef,
+  { columns, blank }: ReturnType<typeof shapeOf>,
   entities: Cfg["entities"],
   session: Session,
   store: AnyStore,
@@ -328,9 +342,6 @@ function entityStore(
   const relations = entity.relations ?? {};
   const hooks = entity.hooks ?? {};
   const { encode } = codecs.get(name)!;
-  const columns = columnsOf(entity);
-  /** Every column the config knows, so a row not yet in the database has no gaps. */
-  const blank: Row = Object.fromEntries([...columns.keys()].map((column) => [column, null]));
   // Rows of a table that is not an entity come back as the driver gives them.
   const decode = (table: string, row: Row): Row => codecs.get(table)?.decode(row) ?? row;
 

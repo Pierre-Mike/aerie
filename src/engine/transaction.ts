@@ -16,7 +16,7 @@ import type { KyselyPlugin } from "kysely";
 import type { Platform } from "./platform.ts";
 import { kyselySession, type DynDb, type Session } from "./session.ts";
 import { Unit, type Batch } from "./unit.ts";
-import { blockMarker } from "./block.ts";
+import { blockMarker, type BlockMarker } from "./block.ts";
 import { TransactionError } from "./errors.ts";
 
 export { TransactionError };
@@ -33,10 +33,10 @@ export type Transactions = {
    */
   run: <T>(work: Work<T>, refused?: (refusal: Refusal) => T) => Promise<T>;
   /**
-   * Set on a batch platform: throws when the outer store is used inside a block.
-   * An interactive adapter catches that in its driver (`Platform.isolate`).
+   * Refuses a use of the outer store inside a block (see block.ts). Set on a
+   * batch platform, and on an interactive one that has `isolate`.
    */
-  refuseInside?: () => void;
+  refuseInside?: BlockMarker["refuseInside"] | undefined;
 };
 
 export type Scope = {
@@ -115,7 +115,11 @@ async function unwrapRollback<T>(run: () => Promise<T>): Promise<T> {
 }
 
 function interactive(db: DynDb, isolate: Platform["isolate"]): Transactions {
+  // Without `isolate` the outer store may have a connection of its own.
+  const marker = isolate && blockMarker(db);
+  const isolated: Platform["isolate"] = marker && ((block) => marker.run(() => isolate(block)));
   return {
+    refuseInside: marker?.refuseInside,
     run: <T>(work: Work<T>) =>
       unwrapRollback<T>(() =>
         db.transaction().execute(async (trx) => {
@@ -129,7 +133,7 @@ function interactive(db: DynDb, isolate: Platform["isolate"]): Transactions {
             transformResult: async ({ result }) => result,
           };
           const session = kyselySession(trx.withPlugin(refuseWhenEnded));
-          return judged((scope) => work(session, scope), isolate, () => void (ended = true));
+          return judged((scope) => work(session, scope), isolated, () => void (ended = true));
         }),
       ),
   };
@@ -139,14 +143,17 @@ function batched(
   db: DynDb,
   batch: Batch,
   probe: boolean,
+  probeLimit: number | undefined,
   refusalOf: (error: unknown) => Refusal | null,
 ): Transactions {
   const marker = blockMarker(db);
+  // NaN or a negative number is no count of writes: the default applies.
+  const limit = probeLimit !== undefined && probeLimit >= 0 ? probeLimit : undefined;
   return {
     refuseInside: marker.refuseInside,
     run: <T>(work: Work<T>, refused?: (refusal: Refusal) => T) =>
       unwrapRollback<T>(async () => {
-        const unit = new Unit(db, batch, probe);
+        const unit = new Unit(db, batch, probe, limit);
         const value = await judged((scope) => work(unit, scope), marker.run, () => unit.end());
         try {
           await unit.commit();
@@ -173,5 +180,5 @@ export function transactionsOf<DB>(
   if (platform.transactions === "interactive") return interactive(db, platform.isolate);
   if (platform.transactions !== "batch") return null;
   if (!platform.batch) throw new Error('a platform with transactions: "batch" needs a `batch` function');
-  return batched(db, platform.batch, platform.probe ?? true, refusalOf);
+  return batched(db, platform.batch, platform.probe ?? true, platform.probeLimit, refusalOf);
 }
