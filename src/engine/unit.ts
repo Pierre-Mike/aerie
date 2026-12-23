@@ -65,7 +65,7 @@ const GUARD_COLUMNS = 40;
  * Hooks' `ctx.platform.db`: a raw write cannot join the batch, so only one read
  * at a time goes through. The compiled SQL is checked, raw parts included. It
  * catches mistakes and is not a wall: `executeQuery` with SQL compiled
- * elsewhere does not pass through a plugin.
+ * elsewhere does not pass through a plugin, and `withoutPlugins()` drops this one.
  */
 const readOnly = (db: DynDb): KyselyPlugin => ({
   transformQuery: ({ node, queryId }) => {

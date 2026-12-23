@@ -127,7 +127,7 @@ it("works as documented", async () => {
   expect(!noRole.ok && noRole.error.kind).toBe("denied");    // the policy itself said no
   const page = await store.orders.list({ auth: ann,
     where: { paid: false, quantity: { gte: 1 }, item: { in: ["tea"] }, dueAt: { null: true } }, // AND; also gt, lt, lte
-    orderBy: "-createdAt", limit: 2, cursor: null, // one field, "-": descending; 1 to 200 (50); a nextCursor
+    orderBy: "-createdAt", limit: 2, cursor: null, // one field, "-": descending; limit 1 to 200, default 50; a nextCursor
   });
   expect(page.ok && [page.value.rows.length, page.value.nextCursor]).toEqual([1, null]);
   expect(await store.orders.update(id, { paid: true }, { auth: ann })).toMatchObject({ value: { paid: true } }); // the row
