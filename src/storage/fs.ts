@@ -117,22 +117,29 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
   }
 
   /**
-   * The data file, opened for one chunk at a time, so a stream nobody finishes
-   * holds no file open. A file replaced or deleted while it is read fails.
+   * The data file, or several files one after the other, opened for one chunk
+   * at a time, so a stream nobody finishes holds no file open. A file replaced
+   * or deleted while it is read fails.
    */
-  function dataStream(file: string): ReadableStream<Uint8Array> {
+  function dataStream(...files: string[]): ReadableStream<Uint8Array> {
+    let index = 0;
     let at = 0;
     return new ReadableStream({
       async pull(controller) {
-        const handle = await openRead(file);
-        try {
-          const chunk = new Uint8Array(CHUNK);
-          const { bytesRead } = await handle.read(chunk, 0, CHUNK, at);
-          at += bytesRead;
-          if (bytesRead > 0) controller.enqueue(chunk.subarray(0, bytesRead));
-          else controller.close();
-        } finally {
-          await handle.close();
+        for (;;) {
+          const file = files[index];
+          if (file === undefined) return controller.close();
+          const handle = await openRead(file);
+          try {
+            const chunk = new Uint8Array(CHUNK);
+            const { bytesRead } = await handle.read(chunk, 0, CHUNK, at);
+            at += bytesRead;
+            if (bytesRead > 0) return controller.enqueue(chunk.subarray(0, bytesRead));
+          } finally {
+            await handle.close();
+          }
+          index++;
+          at = 0;
         }
       },
     });
@@ -196,26 +203,6 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
       else live.add(id);
     }
     for (const { file, id } of await partFiles()) if (!live.has(id)) await remove(join(rootDir, file));
-  }
-
-  /** Several files as one stream, in order. */
-  function joined(files: string[]): ReadableStream<Uint8Array> {
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    let next = 0;
-    return new ReadableStream({
-      async pull(controller) {
-        for (;;) {
-          if (!reader) {
-            const file = files[next++];
-            if (file === undefined) return controller.close();
-            reader = dataStream(file).getReader();
-          }
-          const { done, value } = await reader.read();
-          if (!done) return controller.enqueue(value);
-          reader = undefined;
-        }
-      },
-    });
   }
 
   async function put(key: string, body: Uint8Array | ReadableStream<Uint8Array>, meta: StoredMeta) {
@@ -343,7 +330,7 @@ export function fsStorage(rootDir: string, opts: FsStorageOpts = {}): Storage {
             return whole;
           }
           const { key: _key, started: _started, ...meta } = record;
-          const { size } = await put(key, joined(parts.map(({ part }) => sent.get(part)!.file)), meta);
+          const { size } = await put(key, dataStream(...parts.map(({ part }) => sent.get(part)!.file)), meta);
           await removeUpload(id);
           return { size, ...(meta.contentType !== undefined && { contentType: meta.contentType }) };
         }),
