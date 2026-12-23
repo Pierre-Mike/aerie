@@ -31,7 +31,7 @@ Each module has a short reference that a small model can read once. For the data
 
 ### 4. Failures are values
 
-A call returns `{ ok: true, value }` or `{ ok: false, error }`. The error has one of a small, closed set of kinds. The store has six: `denied`, `forbidden`, `not-found`, `invalid`, `relation-not-found` and `conflict` (`StoreErrorKind` in `src/engine/store.ts`). Every error says what to do next. An `invalid` error names the field and the problem, such as `expected int, got string`.
+A call returns `{ ok: true, value }` or `{ ok: false, error }`. The error has one of a small, closed set of kinds. The store has six: `denied`, `forbidden`, `not-found`, `invalid`, `relation-not-found` and `conflict` (`StoreErrorKind` in `src/engine/store.ts`). Every error should say what to do next. `invalid` does this today: it names the field and the problem, such as `expected int, got string`. The other kinds carry a message and are held to the same bar.
 
 ### 5. Safe by default
 
@@ -54,7 +54,7 @@ Something starts inside the feature that needs it. It becomes a shared module on
 
 ### 9. Proven, and said plainly when it isn't
 
-Tests run on every adapter in CI (`.github/workflows/ci.yml` has jobs for Node, Bun and a local D1). A separate reviewer tries to break each change before it merges. Anything verified only locally is stated as such. The README's "Not yet verified on production D1" note is the model to follow.
+Tests run on every adapter in CI (`.github/workflows/ci.yml` has jobs for Node, Bun and a local D1). A separate reviewer tries to break each change before it merges. Anything verified only locally is stated as such. The README said "Not yet verified on production D1" about transactions until a run on a real Cloudflare account confirmed them. That note is the model to follow.
 
 ## Before adding to a module
 
