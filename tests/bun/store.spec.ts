@@ -1,4 +1,4 @@
-// The store suites (store, validation, list, list-fuzz, transaction, testing, rule-writes, unit) on bun:sqlite. Run with `bun test` (bunfig.toml points it
+// The store suites (store, validation, list, list-fuzz, transaction, testing, rule-writes, unit, unit-isolation) on bun:sqlite. Run with `bun test` (bunfig.toml points it
 // here). vitest does not see this file: it only includes *.test.ts.
 //
 // Those files run unchanged: bun maps its "vitest" import to
@@ -25,6 +25,7 @@ await import("../transaction.test.ts");
 await import("../testing.test.ts");
 await import("../rule-writes.test.ts");
 await import("../unit.test.ts");
+await import("../unit-isolation.test.ts");
 
 describe("bun:sqlite adapter", () => {
   type T = { parent: { id: string }; child: { id: string; parentId: string } };

@@ -29,6 +29,7 @@ await import("../routes.test.ts");
 await import("../storage.test.ts");
 await import("../transaction.test.ts");
 await import("../unit.test.ts");
+await import("../unit-isolation.test.ts");
 
 afterAll(disposeLocalD1);
 

@@ -11,10 +11,14 @@
 //   - `commit` sends the guards and the queue as one batch.
 //   - The probe sends the same plus the next write plus a statement that always
 //     fails. Nothing is kept, and the error says whether the write would work, so
-//     a unique conflict comes back at the write, before any after hook.
+//     a unique conflict comes back at the write, before any after hook. Each
+//     probe resends the queue, so only the first PROBED_WRITES writes get one.
 //
 // A guard is named by its error: SQLite's "bad JSON path" message quotes the
-// path, and the path is the guard's tag.
+// path, and the path is the guard's tag. A tag holds a random name made for this
+// unit, so no stored value and no other error can pass for one. An error that
+// looks like a guard's and names none is reported as such: the batch was undone
+// either way.
 //
 // Example:
 //   const unit = new Unit(db, platform.batch, true);
@@ -40,12 +44,14 @@ export class GuardError extends Error {
   }
 }
 
-const TAG = /aerie:guard:(\d+)/;
-const PROBE = "aerie:probe";
+/** How many writes of one unit are probed. Write k resends the k - 1 before it. */
+export const PROBED_WRITES = 25;
+/** What the error of `raise` looks like when the tag in it is lost or unknown. */
+const RAISED = /JSON path|integer overflow/i;
 /**
  * A bad JSON path raises an error that quotes the path. Should some SQLite give
  * NULL instead, abs() of the smallest integer still raises, so the batch aborts
- * either way and only the name of the guard is lost.
+ * either way and only the name of the guard is lost (see `explain`).
  */
 const raise = (tag: string) => sql`coalesce(json_extract('{}', ${tag}), abs(-9223372036854775808))`;
 /**
@@ -68,9 +74,24 @@ const readOnly: KyselyPlugin = {
   transformResult: async ({ result }) => result,
 };
 
-/** What a value read from a column can be compared with. A blob cannot. */
-const comparable = (value: unknown) =>
-  value === null || ["string", "number", "bigint"].includes(typeof value);
+/**
+ * A value read from a column, as a parameter that compares equal to it. A blob
+ * is bytes on SQLite and an array of numbers on D1.
+ */
+function comparable(table: string, column: string, value: unknown): unknown {
+  if (value === null || ["string", "number", "bigint"].includes(typeof value)) return value;
+  if (value instanceof Uint8Array || value instanceof ArrayBuffer) return value;
+  if (Array.isArray(value) && value.every((byte) => typeof byte === "number")) return new Uint8Array(value);
+  // Leaving the column out would let a change of it go unnoticed.
+  throw new TransactionError(
+    `${table}.${column} holds a value (${typeof value}) that cannot be checked at the commit, ` +
+      "so a transaction cannot rely on this row",
+  );
+}
+
+/** An integer the driver gave as a number although a number cannot hold it exactly. */
+const inexact = (value: unknown) =>
+  typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value);
 
 export class Unit implements Session {
   readonly db: DynDb;
@@ -86,6 +107,10 @@ export class Unit implements Session {
   /** Writes are taken one at a time, so each probe sees the ones before it. */
   private turn: Promise<unknown> = Promise.resolve();
   private ended = false;
+  private probed = 0;
+  /** In every tag: nothing but this unit's own statements can raise it. */
+  private readonly name = crypto.randomUUID();
+  private readonly probeTag = `aerie:probe:${this.name}`;
 
   constructor(
     private readonly base: DynDb,
@@ -112,8 +137,9 @@ export class Unit implements Session {
         .executeTakeFirst();
       // Another call of this unit may have read or written it meanwhile.
       if (!this.overlay.has(key)) {
-        this.overlay.set(key, row);
+        // Guarded before it is remembered: a row that cannot be guarded is never handed out.
         if (row) this.guardSnapshot(table, row);
+        this.overlay.set(key, row);
       }
     }
     const known = this.overlay.get(key);
@@ -205,7 +231,10 @@ export class Unit implements Session {
     const taken = this.turn.then(async () => {
       this.assertOpen();
       // The commit of a last write says what a probe would.
-      if (this.probing && !last) await this.probe(statement);
+      if (this.probing && !last && this.probed < PROBED_WRITES) {
+        this.probed++;
+        await this.probe(statement);
+      }
       this.queue.push(statement);
       this.written.add(table);
     });
@@ -215,27 +244,38 @@ export class Unit implements Session {
 
   /** Run everything up to and with `statement`, and undo it. Rejects as `commit` would. */
   private async probe(statement: Statement): Promise<void> {
-    const abort = sql`select ${raise(PROBE)} as ok`.compile(this.base);
+    // Last, and with no condition: whatever came before it, this batch fails.
+    const abort = sql`select ${raise(this.probeTag)} as ok`.compile(this.base);
     try {
       await this.batch([...this.snapshots, ...this.queue, statement, abort]);
     } catch (error) {
-      if (messageOf(error).includes(PROBE)) return;
+      if (messageOf(error).includes(this.probeTag)) return;
       throw this.explain(error);
     }
     // The last statement always fails, so a batch that succeeds has been kept.
     throw new TransactionError(
-      "platform.batch ran a statement that must fail: this database cannot run transactions as batches",
+      "platform.batch ran a statement that must fail: this database cannot run transactions as batches, " +
+        "and what this transaction had written so far may have been kept",
     );
   }
 
+  /** The error of a batch that failed, as the caller should get it. The batch kept nothing. */
   private explain(error: unknown): unknown {
-    const tag = TAG.exec(messageOf(error));
-    const failure = tag && this.failures[Number(tag[1])];
-    return failure ? new GuardError(failure) : error;
+    const message = messageOf(error);
+    const [, rest] = message.split(`aerie:guard:${this.name}:`);
+    const failure = rest === undefined ? undefined : this.failures[parseInt(rest, 10)];
+    if (failure) return new GuardError(failure);
+    // The statement that ends a probe, or a guard, without the name it should carry.
+    if (!RAISED.test(message)) return error;
+    return new TransactionError(
+      `a check of this transaction stopped it and its error was not recognised (${message}): nothing was written. ` +
+        "The database does not word a bad JSON path as SQLite does, so aerie cannot tell which check failed",
+      { cause: error },
+    );
   }
 
   private guard(table: string, conditions: RawBuilder<unknown>[], failure: GuardFailure): Statement {
-    const tag = `aerie:guard:${this.failures.push(failure) - 1}`;
+    const tag = `aerie:guard:${this.name}:${this.failures.push(failure) - 1}`;
     const where = sql.join(conditions, sql` and `);
     return sql`select case when exists (select 1 from ${sql.table(table)} where ${where})
       then 1 else ${raise(tag)} end as ok`.compile(this.base);
@@ -243,10 +283,17 @@ export class Unit implements Session {
 
   /** "The row is still exactly what I read." `is` also matches NULL with NULL. */
   private guardSnapshot(table: string, row: Row): void {
-    const columns = Object.keys(row).filter((column) => column !== "id" && comparable(row[column]));
-    const message = `${table} '${String(row.id)}' was changed by another request`;
+    const columns = Object.keys(row).filter((column) => column !== "id");
+    const lossy = columns.filter((column) => inexact(row[column]));
+    // Such a column compares unequal unless the number read happens to be exact:
+    // the write is refused, never made on a row that may have changed.
+    const message =
+      `${table} '${String(row.id)}' was changed by another request` +
+      (lossy.length ? `, or its ${lossy.join(", ")} is an integer too large to read exactly and so to check` : "");
     for (let from = 0; from === 0 || from < columns.length; from += GUARD_COLUMNS) {
-      const same = columns.slice(from, from + GUARD_COLUMNS).map((c) => sql`${sql.ref(c)} is ${row[c]}`);
+      const same = columns
+        .slice(from, from + GUARD_COLUMNS)
+        .map((c) => sql`${sql.ref(c)} is ${comparable(table, c, row[c])}`);
       const conditions = [sql`${sql.ref("id")} = ${row.id}`, ...same];
       this.snapshots.push(this.guard(table, conditions, { kind: "conflict", message }));
     }

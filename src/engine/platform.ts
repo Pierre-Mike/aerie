@@ -28,7 +28,8 @@ export interface Platform<DB = unknown> {
   batch?: (statements: { sql: string; parameters: readonly unknown[] }[]) => Promise<unknown>;
   /**
    * "batch" only, default true: first try each write of a transaction in a batch
-   * that is undone, so a conflict shows at the write. A round trip a write.
+   * that is undone, so a conflict shows at the write. A round trip a write, for
+   * the first 25 writes of a transaction; later ones are checked at the commit.
    */
   probe?: boolean;
   /** "interactive" only: runs a block so that a query on `db` from inside it throws, not hangs. */
