@@ -167,7 +167,7 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
       if (name === "only" || name === "transaction") {
         throw new Error(`'${name}' is a store method and cannot name an entity`);
       }
-      const built = entityStore(name, entity, shapes.get(name)!, cfg.entities, session, store, codecs, (write) =>
+      const built = entityStore(name, entity, shapes.get(name)!, cfg.entities, session, store, codecs, platform.storage, (write) =>
         atomic(name, writes, write),
       );
       writes[name] = built.writes;
@@ -337,6 +337,7 @@ function entityStore(
   session: Session,
   store: AnyStore,
   codecs: Map<string, Codec>,
+  storage: Platform["storage"],
   atomic: <T>(write: (writes: Writes, opened: boolean) => Promise<Result<T>>) => Promise<Result<T>>,
 ): { api: EntityStore<Row>; writes: Writes } {
   const relations = entity.relations ?? {};
@@ -359,7 +360,7 @@ function entityStore(
   const hookCtx = (auth: StoreAuth): HookCtx => ({
     auth: auth === "system" ? null : auth,
     system: auth === "system",
-    platform: { db: session.db },
+    platform: { db: session.db, storage },
     // Picked per call: entities named in `uses` may be built after this one.
     store: entity.uses ? store.only(name, ...entity.uses.map((u) => u.name)) : store,
   });

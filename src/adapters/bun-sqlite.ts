@@ -9,7 +9,7 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { Kysely, type SqliteDatabase, type SqliteStatement } from "kysely";
 import type { Platform, Storage } from "../engine/platform.ts";
-import { memoryStorage } from "./fs-storage.ts";
+import { memoryStorage } from "../storage/memory.ts";
 import { guardedSqlite } from "./sqlite-guard.ts";
 
 export function bunSqlitePlatform<DB>(

@@ -7,13 +7,13 @@ import { users } from "./features/users/users.ts";
 import { posts } from "./features/posts/posts.ts";
 import { health } from "./routes/health.ts";
 import { echo } from "./routes/echo.ts";
-import { upload } from "./routes/upload.ts";
+import { download, upload } from "./routes/upload.ts";
 
 function appConfig(secret: string) {
   return defineConfig({
     jwt: { secret, userIdClaim: "sub", roleClaim: "role" },
     entities: [users, posts],
-    routes: [health, echo, upload],
+    routes: [health, echo, upload, download],
   });
 }
 
