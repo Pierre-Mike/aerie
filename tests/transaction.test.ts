@@ -351,6 +351,34 @@ for (const mode of MODES) {
         expect(await platform.db.selectFrom("orders").selectAll().execute()).toEqual([]);
       });
 
+      it("takes a block of one database for that database only", { timeout: 2000 }, async () => {
+        const [a, b] = [start(), start()];
+        // The store of another database is not the outer store of this block.
+        const inner = await a.store.transaction(async (tx) => {
+          await tx.logs.create({ text: "a" }, system);
+          expect(await b.store.logs.create({ text: "b" }, system)).toMatchObject({ ok: true });
+          expect(await b.store.logs.list(system)).toMatchObject({ ok: true });
+          return b.store.transaction(async (other) => {
+            await other.logs.create({ text: "b, in a block" }, system);
+            await tx.logs.create({ text: "a, inside b's block" }, system);
+            return "both";
+          });
+        });
+        expect(inner).toBe("both");
+        expect([(await a.rows()).logs, (await b.rows()).logs]).toEqual([2, 2]);
+
+        // This block's own outer store is still refused through the other block.
+        const res = a.store.transaction(async (tx) => {
+          await tx.logs.create({ text: "lost" }, system);
+          await b.store.transaction(async (other) => {
+            await other.logs.create({ text: "b, kept" }, system);
+            await a.store.logs.list(system).catch(() => {});
+          });
+        });
+        await expect(res).rejects.toThrow("use `tx`");
+        expect([(await a.rows()).logs, (await b.rows()).logs]).toEqual([2, 3]);
+      });
+
       inBatch("lets the outer db read inside a block, seeing nothing of it", async () => {
         const { store, platform } = start();
         await store.transaction(async (tx) => {
