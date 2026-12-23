@@ -8,7 +8,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SqliteDialect, type Driver, type SqliteDialectConfig } from "kysely";
-import { TransactionError } from "../engine/transaction.ts";
+import { TransactionError } from "../engine/errors.ts";
 import type { Platform } from "../engine/platform.ts";
 
 export function guardedSqlite(config: SqliteDialectConfig) {

@@ -16,18 +16,19 @@
 //     return tx.lines.create({ ...newLine, orderId: order.value.id }, { auth });
 //   });
 
-import type { Kysely } from "kysely";
 import type { Auth, Cfg, EntityDef, HookCtx, InputOf, Policy } from "./types.ts";
 import type { Platform } from "./platform.ts";
 import { evaluate, rowAllowed, type Decision } from "./policy.ts";
 import { validate, type FieldProblem } from "./validate.ts";
-import { notNullFailure, uniqueConflict } from "./conflict.ts";
+import { failedTable, notNullFailure, uniqueConflict } from "./conflict.ts";
 import { columnsOf } from "./columns.ts";
 import { parseList, type ListQuery, type Page } from "./list-options.ts";
 import { fetchPage } from "./list.ts";
 import { compileRule, type SqlFilter } from "./rule-sql.ts";
 import { expandIncludes } from "./include.ts";
-import { runTransaction, TransactionError, type Scope } from "./transaction.ts";
+import { TransactionError, transactionsOf, type Scope } from "./transaction.ts";
+import { GuardError } from "./unit.ts";
+import { kyselySession, type DynDb, type Row, type Session } from "./session.ts";
 
 export type { Filter, ListQuery, OrderBy, Page, Where } from "./list-options.ts";
 export { TransactionError } from "./transaction.ts";
@@ -100,13 +101,16 @@ export type Store<DB> = EntityStores<DB> & {
    * - A create, update or delete came back failed and the block returned
    *   something else: roll back, and reject with `TransactionError`.
    *
+   * On a batch platform (D1) the writes are sent together at the end: `list` and
+   * `include` on a table with a write waiting reject, and if a row the block
+   * read was changed meanwhile it rejects, its `cause` a "conflict".
+   *
    * Rejects with `TransactionError`, without running the block, on a platform
-   * with no interactive transactions (D1) and when called inside a transaction.
+   * with no transactions and when called inside a transaction.
    */
   transaction<T>(block: (tx: TxStore<DB>) => T | Promise<T>): Promise<T>;
 };
 
-type Row = Record<string, unknown>;
 /**
  * Erased form, for hooks and route handlers that don't know `DB`. Entries are
  * `any` so that `ctx.store as Store<DB>` stays a plain cast next to `only`.
@@ -115,13 +119,29 @@ export interface AnyStore {
   [name: string]: any;
   only(...names: string[]): AnyStore;
 }
-type DynDb = Kysely<Record<string, Row>>;
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
 const err = (kind: StoreErrorKind, message: string, fields?: FieldProblem[]): Result<never> => ({
   ok: false,
   error: { kind, message, ...(fields && { fields }) },
 });
+
+/**
+ * The error a refused write stands for, or `null` for one to throw: a failed
+ * guard, a unique conflict, or NOT NULL on a field the caller can send (any
+ * other column is a setup fault).
+ */
+function refusalOf(error: unknown, entity: EntityDef | undefined): StoreError | null {
+  if (error instanceof GuardError) return { ...error.failure };
+  const conflict = uniqueConflict(error);
+  if (conflict) return { kind: "conflict", message: conflict.message, fields: conflict.fields };
+  const empty = notNullFailure(error);
+  if (entity && empty?.fields.every((f) => Object.hasOwn(entity.fields, f.name))) {
+    return { kind: "invalid", message: empty.message, fields: empty.fields };
+  }
+  return null;
+}
+
 const NOT_FOUND = err("not-found", "not found");
 const FORBIDDEN = err("forbidden", "forbidden");
 
@@ -130,30 +150,35 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
   // validation handles shape. Callers keep strict types through `Store<DB>`.
   const db = platform.db as unknown as DynDb;
   const codecs = new Map(Object.entries(cfg.entities).map(([name, e]) => [name, boolCodec(e)]));
-  const interactive = platform.transactions === "interactive";
+  const transactions = transactionsOf(platform, (error) => {
+    const table = failedTable(error) ?? "";
+    return refusalOf(error, Object.hasOwn(cfg.entities, table) ? cfg.entities[table] : undefined);
+  });
 
-  /** The entity stores over one database handle: `db`, or a transaction's. */
-  function bind(handle: DynDb, atomic: Atomic, transaction: Begin, scope?: Scope) {
+  /** The entity stores over one session: the database's, or a transaction's. */
+  function bind(session: Session, atomic: Atomic, transaction: Begin, scope?: Scope) {
     const stores: Record<string, EntityStore<Row>> = {};
     const writes: Record<string, Writes> = {};
     const store = withOnly(stores, transaction);
+    const refuse = transactions?.refuseInside;
     for (const [name, entity] of Object.entries(cfg.entities)) {
       if (name === "only" || name === "transaction") {
         throw new Error(`'${name}' is a store method and cannot name an entity`);
       }
-      const built = entityStore(name, entity, cfg.entities, handle, store, codecs, (write) =>
+      const built = entityStore(name, entity, cfg.entities, session, store, codecs, (write) =>
         atomic(name, writes, write),
       );
       writes[name] = built.writes;
-      stores[name] = scope ? tracked(name, built.api, scope) : built.api;
+      if (scope) stores[name] = tracked(name, built.api, scope);
+      else stores[name] = refuse ? outer(built.api, refuse) : built.api;
     }
     return { store, writes };
   }
 
   /** A store inside a transaction: writes join it, and it cannot start another. */
-  const bindTx = (trx: DynDb, scope: Scope) =>
+  const bindTx = (session: Session, scope: Scope) =>
     bind(
-      trx,
+      session,
       (name, writes, write) =>
         write(writes[name]!, false).catch((error) => {
           scope.doom(error);
@@ -165,26 +190,25 @@ export function createStore<DB>(cfg: Cfg, platform: Platform<DB>): Store<DB> {
       scope,
     );
 
-  const begin = <T>(block: (trx: DynDb, scope: Scope) => T | Promise<T>): Promise<T> =>
-    runTransaction(db, platform.isolate, block);
+  /** A single write and its hooks get a transaction of their own, where there is one. */
+  const single: Atomic = <T>(name: string, writes: Record<string, Writes>, write: Write<T>) => {
+    if (!transactions) return write(writes[name]!, false);
+    return transactions.run(
+      (session, scope) => write(bindTx(session, scope).writes[name]!, true),
+      (refusal): Result<T> => ({ ok: false, error: refusal as StoreError }),
+    );
+  };
 
-  const { store } = bind(
-    db,
-    // A single write and its hooks get a transaction of their own, where there is one.
-    (name, writes, write) =>
-      interactive
-        ? begin((trx, scope) => write(bindTx(trx, scope).writes[name]!, true))
-        : write(writes[name]!, false),
-    (names) => async (block) => {
-      if (!interactive) {
-        throw new TransactionError(
-          "transactions are not supported on this adapter (D1 has none): nothing ran. " +
-            "Make the writes one by one and undo the earlier ones yourself if a later one fails",
-        );
-      }
-      return begin((trx, scope) => block(bindTx(trx, scope).store.only(...names)));
-    },
-  );
+  const { store } = bind(kyselySession(db), single, (names) => async (block) => {
+    if (!transactions) {
+      throw new TransactionError(
+        "transactions are not supported on this adapter: nothing ran. " +
+          "Make the writes one by one and undo the earlier ones yourself if a later one fails",
+      );
+    }
+    transactions.refuseInside?.();
+    return transactions.run((session, scope) => block(bindTx(session, scope).store.only(...names)));
+  });
   // Checked here as well as in `defineConfig`, so the single-object config
   // fails at startup too, not later inside a hook.
   for (const [name, entity] of Object.entries(cfg.entities)) {
@@ -217,6 +241,23 @@ function tracked(name: string, api: EntityStore<Row>, scope: Scope): EntityStore
   };
 }
 
+/** An outer entity store that throws when used from inside a transaction block. */
+function outer(api: EntityStore<Row>, refuseInside: () => void): EntityStore<Row> {
+  const refusing =
+    <A extends unknown[], T>(call: (...args: A) => Promise<T>) =>
+    async (...args: A): Promise<T> => {
+      refuseInside();
+      return call(...args);
+    };
+  return {
+    create: refusing(api.create),
+    get: refusing(api.get),
+    list: refusing(api.list),
+    update: refusing(api.update),
+    delete: refusing(api.delete),
+  };
+}
+
 /** `transaction` for a store holding the named entities. */
 type Begin = (names: string[]) => (block: (tx: any) => any) => Promise<any>;
 
@@ -236,20 +277,22 @@ function withOnly(stores: Record<string, EntityStore<Row>>, transaction: Begin):
   }) as unknown as AnyStore;
 }
 
-/** The writing half of create, update and delete: what runs inside the transaction. */
+/**
+ * The writing half of create, update and delete: what runs inside the
+ * transaction. `opened`: the transaction was started just for this write.
+ */
 type Writes = {
-  create: (values: Row, auth: StoreAuth) => Promise<Result<Row>>;
+  create: (values: Row, auth: StoreAuth, opened: boolean) => Promise<Result<Row>>;
   /** `loaded` is the allowed row, or null to read and check it again. */
-  update: (id: string, patch: Row, auth: StoreAuth, loaded: Row | null) => Promise<Result<Row>>;
-  delete: (id: string, auth: StoreAuth) => Promise<Result<void>>;
+  update: (id: string, patch: Row, auth: StoreAuth, loaded: Row | null, opened: boolean) => Promise<Result<Row>>;
+  delete: (id: string, auth: StoreAuth, opened: boolean) => Promise<Result<void>>;
 };
 
-/** Runs one write and its hooks. `opened`: a transaction was started just for it. */
-type Atomic = <T>(
-  name: string,
-  writes: Record<string, Writes>,
-  write: (writes: Writes, opened: boolean) => Promise<Result<T>>,
-) => Promise<Result<T>>;
+/** One write and its hooks. `opened`: a transaction was started just for it. */
+type Write<T> = (writes: Writes, opened: boolean) => Promise<Result<T>>;
+
+/** Runs a write of the entity `name`, in a transaction where there is one. */
+type Atomic = <T>(name: string, writes: Record<string, Writes>, write: Write<T>) => Promise<Result<T>>;
 
 type Codec = { encode: (row: Row) => Row; decode: (row: Row) => Row };
 
@@ -277,7 +320,7 @@ function entityStore(
   name: string,
   entity: EntityDef,
   entities: Cfg["entities"],
-  db: DynDb,
+  session: Session,
   store: AnyStore,
   codecs: Map<string, Codec>,
   atomic: <T>(write: (writes: Writes, opened: boolean) => Promise<Result<T>>) => Promise<Result<T>>,
@@ -285,6 +328,9 @@ function entityStore(
   const relations = entity.relations ?? {};
   const hooks = entity.hooks ?? {};
   const { encode } = codecs.get(name)!;
+  const columns = columnsOf(entity);
+  /** Every column the config knows, so a row not yet in the database has no gaps. */
+  const blank: Row = Object.fromEntries([...columns.keys()].map((column) => [column, null]));
   // Rows of a table that is not an entity come back as the driver gives them.
   const decode = (table: string, row: Row): Row => codecs.get(table)?.decode(row) ?? row;
 
@@ -302,17 +348,13 @@ function entityStore(
   const hookCtx = (auth: StoreAuth): HookCtx => ({
     auth: auth === "system" ? null : auth,
     system: auth === "system",
-    platform: { db },
+    platform: { db: session.db },
     // Picked per call: entities named in `uses` may be built after this one.
     store: entity.uses ? store.only(name, ...entity.uses.map((u) => u.name)) : store,
   });
 
   const byId = async (table: string, id: unknown): Promise<Row | undefined> => {
-    const row = await db
-      .selectFrom(table)
-      .selectAll()
-      .where("id" as never, "=", id as never)
-      .executeTakeFirst();
+    const row = await session.get(table, id);
     return row && decode(table, row);
   };
 
@@ -321,46 +363,33 @@ function entityStore(
       if (rel.kind !== "belongsTo") continue;
       const fkValue = row[rel.fk];
       if (fkValue === undefined || fkValue === null) continue;
-      const target = await db
-        .selectFrom(rel.target)
-        .select("id" as never)
-        .where("id" as never, "=", fkValue as never)
-        .executeTakeFirst();
-      if (!target) return `${rel.target} with id '${String(fkValue)}' not found`;
+      if (!(await session.exists(rel.target, fkValue))) {
+        return `${rel.target} with id '${String(fkValue)}' not found`;
+      }
     }
     return null;
   }
 
-  /**
-   * Run an insert or update. A unique-constraint failure comes back as
-   * "conflict" and a NOT NULL failure on a field as "invalid"; anything else
-   * is thrown.
-   */
-  async function write(query: { execute: () => Promise<unknown> }): Promise<Result<never> | null> {
+  /** Run a write. A refusal the caller can act on comes back as a failed `Result`. */
+  async function attempt<T>(write: () => Promise<T>): Promise<Result<T>> {
     try {
-      await query.execute();
-      return null;
+      return ok(await write());
     } catch (error) {
-      const conflict = uniqueConflict(error);
-      if (conflict) return err("conflict", conflict.message, conflict.fields);
-      // Only for a field the caller can send; any other column is a setup fault.
-      const empty = notNullFailure(error);
-      if (empty?.fields.every((f) => Object.hasOwn(entity.fields, f.name))) {
-        return err("invalid", empty.message, empty.fields);
-      }
+      const refusal = refusalOf(error, entity);
+      if (refusal) return { ok: false, error: refusal };
       throw error;
     }
   }
 
   /** Related rows are held to the target's read policy, for the same caller. */
-  const include = (rows: Row[], names: string[], auth: StoreAuth) =>
-    expandIncludes(
-      { db, relations, decode, decideRead: (target) => decideRead(target, auth) },
+  const include = (rows: Row[], names: string[], auth: StoreAuth) => {
+    session.assertQueryable(names.filter((n) => Object.hasOwn(relations, n)).map((n) => relations[n]!.target));
+    return expandIncludes(
+      { db: session.db, relations, decode, decideRead: (target) => decideRead(target, auth) },
       rows,
       names,
     );
-
-  const columns = columnsOf(entity);
+  };
 
   /** The read rule as SQL, when there is a rule and it can be compiled. */
   function sqlRule(auth: StoreAuth): SqlFilter | null {
@@ -392,8 +421,10 @@ function entityStore(
     return decision.predicate(stored);
   }
 
+  // `last` below: the transaction is this write's own and no after hook follows,
+  // so its commit comes next.
   const writes: Writes = {
-    async create(values, auth) {
+    async create(values, auth, opened) {
       let row: Row = { id: crypto.randomUUID(), ...values };
       if (entity.timestamps) row.createdAt = row.updatedAt = new Date().toISOString();
       if (hooks.beforeCreate) row = await hooks.beforeCreate(row, hookCtx(auth));
@@ -401,13 +432,15 @@ function entityStore(
       if (!writeAllowed(entity.policies.create, auth, row)) return FORBIDDEN;
       const fkErr = await validateBelongsTo(row);
       if (fkErr) return err("relation-not-found", fkErr);
-      const failed = await write(db.insertInto(name).values(encode(row) as never));
-      if (failed) return failed;
+      const stored = encode(row);
+      const last = opened && !hooks.afterCreate;
+      const written = await attempt(() => session.insert(name, stored, { ...blank, ...stored }, last));
+      if (!written.ok) return written;
       if (hooks.afterCreate) await hooks.afterCreate(row, hookCtx(auth));
       return ok(row);
     },
 
-    async update(id, patch, auth, loaded) {
+    async update(id, patch, auth, loaded, opened) {
       let existing = loaded;
       if (!existing) {
         const found = await loadAllowed(entity.policies.update, id, auth);
@@ -425,24 +458,29 @@ function entityStore(
       const fkErr = await validateBelongsTo(filtered);
       if (fkErr) return err("relation-not-found", fkErr);
       if (entity.timestamps) filtered = { ...filtered, updatedAt: new Date().toISOString() };
-      const failed = await write(
-        db.updateTable(name).set(encode(filtered) as never).where("id" as never, "=", id as never),
-      );
-      if (failed) return failed;
-      const updated = await byId(name, id);
-      // Gone between the write and the re-read (a concurrent delete).
-      if (!updated) return NOT_FOUND;
+      const last = opened && !hooks.afterUpdate;
+      const written = await attempt(() => session.update(name, id, encode(filtered), last));
+      if (!written.ok) return written;
+      // Gone between the check and the write (a concurrent delete).
+      if (!written.value) return NOT_FOUND;
+      const updated = decode(name, written.value);
       if (hooks.afterUpdate) await hooks.afterUpdate(updated, existing, hookCtx(auth));
       return ok(updated);
     },
 
-    async delete(id, auth) {
+    async delete(id, auth, opened) {
       const found = await loadAllowed(entity.policies.delete, id, auth);
       if (!found.ok) return found;
       const existing = found.value;
 
       if (hooks.beforeDelete) await hooks.beforeDelete(existing, hookCtx(auth));
-      await db.deleteFrom(name).where("id" as never, "=", id as never).execute();
+      try {
+        await session.delete(name, id, opened && !hooks.afterDelete);
+      } catch (error) {
+        // Only a failed guard is a result here: the database's own errors are thrown.
+        if (error instanceof GuardError) return { ok: false, error: { ...error.failure } };
+        throw error;
+      }
       if (hooks.afterDelete) await hooks.afterDelete(existing, hookCtx(auth));
       return ok(undefined);
     },
@@ -457,9 +495,10 @@ function entityStore(
       const parsed = parseList(columns, query);
       if (!parsed.ok) return err("invalid", parsed.message, parsed.fields);
 
+      session.assertQueryable([name]);
       const rule = sqlRule(auth);
       const source = {
-        db,
+        db: session.db,
         table: name,
         rule,
         allowed: (row: Row) => rowAllowed(decision, row),
@@ -483,7 +522,7 @@ function entityStore(
 
       const validated = validate(entity, await resolve(data));
       if (!validated.ok) return err("invalid", validated.message, validated.fields);
-      return atomic((w) => w.create(validated.value, auth));
+      return atomic((w, opened) => w.create(validated.value, auth, opened));
     },
 
     async update(id, patch, { auth }) {
@@ -495,11 +534,11 @@ function entityStore(
       const values: Row = validated.value;
       delete values.id;
       // A new transaction reads the row again, so the row rule holds for what is written.
-      return atomic((w, opened) => w.update(id, values, auth, opened ? null : found.value));
+      return atomic((w, opened) => w.update(id, values, auth, opened ? null : found.value, opened));
     },
 
     async delete(id, { auth }) {
-      return atomic((w) => w.delete(id, auth));
+      return atomic((w, opened) => w.delete(id, auth, opened));
     },
   };
   return { api, writes };

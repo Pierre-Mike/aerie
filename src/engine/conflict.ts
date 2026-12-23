@@ -41,3 +41,11 @@ export function notNullFailure(error: unknown): Conflict | null {
   const name = column.trim().split(".").pop()!;
   return { message: `field ${name} must not be null`, fields: [{ name, problem: "must not be null" }] };
 }
+
+/** The table a unique or NOT NULL message names ("users.email"), or `null`. */
+export function failedTable(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const column = UNIQUE_TEXT.exec(error.message)?.[1] ?? NOT_NULL_TEXT.exec(error.message)?.[1];
+  const [table, rest] = (column ?? "").split(",")[0]!.trim().split(".");
+  return table && rest ? table : null;
+}

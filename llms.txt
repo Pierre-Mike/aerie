@@ -192,9 +192,9 @@ it("works as documented", async () => {
   `nextCursor` is `null` on the last page; pass it back with the same `orderBy`. A bad `where`, `orderBy`, `limit`
   or `cursor` is `invalid`. `where: { dueAt: null }` finds unset. Rows made in the same millisecond tie on
   `createdAt` and then sort by id: to test an order, `await Bun.sleep(2)` between creates.
-- `await store.transaction(async (tx) => ...)` commits only if every write succeeded. Return a failed result and it
-  rolls back and resolves to it; ignore one, or throw, and it rolls back and rejects. Cloudflare D1 has no
-  transactions: there `transaction` rejects with `TransactionError` before the block runs. No nesting.
+- `await store.transaction(async (tx) => ...)` commits only if every write succeeded: return a failed result to get
+  it back; ignore one, or throw, and it rejects. No nesting. On D1, one batch: no `list`/`include` of a table it
+  wrote; a row changed meanwhile is a `conflict`, single writes too, after its after hooks ran.
 - `testStore(cfg)` resolves to `{ store, platform }` on `bun:sqlite` or, on Node, better-sqlite3. Its tables have no
   unique constraints or foreign keys, so `conflict` cannot happen on them: that needs a UNIQUE column in your own SQL.
 - `seed(store, { entity: rows })` writes with `"system"` in key order, returns the rows under the same keys and

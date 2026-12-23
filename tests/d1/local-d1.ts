@@ -42,6 +42,23 @@ export async function disposeLocalD1(): Promise<void> {
 }
 
 /**
+ * miniflare reaches workerd over kept-alive sockets, and workerd closes one that
+ * sat idle for about five seconds. A request sent on it at that moment fails
+ * with "other side closed" before workerd has read it, so it is sent once more.
+ * Without this, a burst of calls some seconds after an earlier burst fails now
+ * and then. A Worker calls D1 through its binding and has no such socket.
+ */
+async function sent<T>(request: () => Promise<T>): Promise<T> {
+  try {
+    return await request();
+  } catch (error) {
+    const cause = (error as { cause?: { code?: string; message?: string } }).cause;
+    if (cause?.code !== "UND_ERR_SOCKET" || cause.message !== "other side closed") throw error;
+    return request();
+  }
+}
+
+/**
  * `nodeSqlitePlatform`'s shape on local D1. The SQLite one is synchronous and
  * D1 is not, so `raw` statements are queued, and every query on the platform
  * waits for the database and for the statements queued before it.
@@ -53,20 +70,32 @@ export function localD1Platform<DB>(): {
   const opened = openLocalD1();
   let ready: Promise<unknown> = opened;
   const queue = (sql: string, params: unknown[] = []) => {
-    ready = ready.then(async () => (await opened).prepare(sql).bind(...params).run());
+    ready = ready.then(async () => {
+      const real = await opened;
+      return sent(() => real.prepare(sql).bind(...params).run());
+    });
     // A failed statement fails the next query, where the test can see it.
     ready.catch(() => {});
   };
-  // As much of D1Database as kysely-d1 calls.
+  // As much of D1Database as kysely-d1 and the Cloudflare adapter call.
+  type Bound = { sql: string; params: unknown[] };
   const d1 = {
     prepare: (sql: string) => ({
       bind: (...params: unknown[]) => ({
+        sql,
+        params,
         all: async () => {
           await ready;
-          return (await opened).prepare(sql).bind(...params).all();
+          const real = await opened;
+          return sent(() => real.prepare(sql).bind(...params).all());
         },
       }),
     }),
+    batch: async (statements: Bound[]) => {
+      await ready;
+      const real = await opened;
+      return sent(() => real.batch(statements.map((s) => real.prepare(s.sql).bind(...s.params))));
+    },
   } as unknown as D1Database;
 
   return {

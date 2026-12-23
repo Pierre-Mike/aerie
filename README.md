@@ -432,18 +432,59 @@ if (res.ok) res.value;                               // the line; both rows are 
 | carries on after a `create`, `update` or `delete` came back failed | roll back | rejects with `TransactionError`; its `cause` is the write's error |
 
 - A transaction commits only if every write in it succeeded. Return a failed `Result` to hand it to the caller; if you ignore it, nothing is saved and `transaction` rejects. There is no way to try a write and keep going, so check first with `get` or `list` (a failed read is fine).
-- Inside the block use `tx`, and inside a hook `ctx.store` or `ctx.platform.db`. The outer `store` and `platform.db` throw `TransactionError` there, even in a call you do not await (which then shows up as an unhandled rejection).
+- Inside the block use `tx`, and inside a hook `ctx.store` or `ctx.platform.db`. On SQLite the outer `store` and `platform.db` throw `TransactionError` there, even in a call you do not await (which then shows up as an unhandled rejection). D1 catches less, see below.
 - `await` every call. A block that returns while one is still running is rolled back and rejects, and `tx` throws once the block has ended.
 - Transactions do not nest, and no entity can be named `transaction`. A scoped store (`store.only(...)`) gives a `tx` with the same scope.
 
-Each single `create`, `update` and `delete` is a transaction of its own, hooks included: a throwing `afterCreate` leaves no row, a failed result undoes what a `before` hook wrote, and a hook that ignores a failed `ctx.store` write makes the whole write reject. SQLite here has one connection, so other queries wait while a transaction is open. Keep blocks and hooks short, and never call your own app over HTTP from them. Work a hook does outside the database (an email, a file) is not undone, and runs before the commit.
+Each single `create`, `update` and `delete` is a transaction of its own, hooks included: a throwing `afterCreate` leaves no row, a failed result undoes what a `before` hook wrote, and a hook that ignores a failed `ctx.store` write makes the whole write reject. Keep blocks and hooks short. Work a hook does outside the database (an email, a file) is not undone, and runs before the commit.
 
 | Adapter | `Platform.transactions` | `store.transaction` | Single writes |
 |---|---|---|---|
-| `node-sqlite`, `bun-sqlite` | `"interactive"` | works | atomic |
-| `cloudflare` (D1) | `"none"` | rejects with `TransactionError` before the block runs | not atomic: a throwing `afterCreate` leaves the row |
+| `node-sqlite`, `bun-sqlite` | `"interactive"` | a database transaction. One connection, so other queries wait while it is open: never call your own app over HTTP from a block or a hook | atomic |
+| `cloudflare` (D1) | `"batch"` | writes wait, then go as one D1 batch. Nobody waits; a row changed meanwhile is a `conflict` | atomic, the same way |
+| your own `Platform` that says nothing | `"none"` | rejects with `TransactionError` before the block runs | not atomic: a throwing `afterCreate` leaves the row |
 
-**On D1 there is no "both or neither" yet.** D1 has atomic batches but no interactive transactions, and `kysely-d1` throws `Transactions are not supported yet.` when asked for one. Aerie does not imitate one: make the writes one by one, and undo the earlier ones yourself if a later one fails. A `Platform` you write yourself gets `"none"` unless it says `transactions: "interactive"`; with one shared connection, also give it `isolate` (see `src/adapters/sqlite-guard.ts`), or a query on the outer `db` inside a block hangs.
+A `Platform` you write yourself with one shared connection also needs `isolate` (see `src/adapters/sqlite-guard.ts`), or a query on the outer `db` inside a block hangs.
+
+### Transactions on D1
+
+D1 has atomic batches and no interactive transactions, so aerie runs a transaction as one batch:
+
+1. The block runs, and its checks (validation, row rules, relations, hooks) run in JavaScript as on SQLite. Each write is queued, not sent.
+2. Every row read by id gets a guard in the batch: the row is still exactly what was read. Every `belongsTo` target gets one: the row exists. A failed guard aborts the whole batch.
+3. At each of the first 25 writes, the queue plus that write is tried in a batch that is always undone (the probe), so a unique conflict or a NOT NULL refusal comes back from the write, as on SQLite.
+4. When the block returns, guards and writes are sent as one batch. All of them land, or none.
+
+What a block that commits can rely on: all of its writes landed together, every row it read by id through `tx` or wrote to was at the commit exactly what it read (every column, blobs included), and every `belongsTo` target it checked was still there. So a read-modify-write of a row by id loses no update, and a row rule that passed still held for the row that was written.
+
+What it cannot rely on: anything it learned from a `list`, an `include`, a `get` that found nothing, or a read through `ctx.platform.db`. None of those is checked at the commit, and its reads are not one snapshot. Two examples:
+
+- "Look that no row has this name, then create it" is safe only if the column is UNIQUE: the constraint then refuses the second create. Without one, two blocks can both create it.
+- "List the children, and delete the parent if there are none" is not safe: a child created meanwhile is not noticed. The child's own create is refused with `relation-not-found` only if the parent's delete commits first. Use a foreign key with `ON DELETE CASCADE` or `RESTRICT` for this.
+
+How this differs from SQLite:
+
+- **Concurrent changes fail instead of waiting.** If a row you read was changed or deleted before the commit, you get `conflict` (`relation-not-found` for a vanished target): as the `Result` of a single write (HTTP 409), or for a block as a `TransactionError` with that error as its `cause`. With the probe on, a write inside the block can return it first, as any failed write. So of two updates of one row at the same moment, one wins and one gets `conflict`; on SQLite both succeed, one after the other. `delete` can return it too. Nothing is retried for you.
+- **Only rows read by id are guarded.** A `list`, an included row, or a row that was not found may be out of date at the commit. Rely on a unique constraint, not on "I looked and there was none".
+- **`list` and `include` do not see waiting writes.** `get` by id does. A `list`, or an `include` of a table, that the block has already written to rejects with `TransactionError`, also in a hook: an `afterCreate` that lists its own entity fails on D1. Query before writing.
+- **`update` returns the row as computed**, the stored row with your patch, not a re-read. What a trigger or the column's type would change is not in it. A row the block created reads back with `null` in the columns you left out, even where the table has an SQL default. Triggers and cascading deletes are not visible until the commit: after the block deleted a parent, a child that the cascade will remove is still read, and an update of it reports success and writes nothing.
+- **A block that only reads** sends no batch, and its reads are not one snapshot.
+- **Hooks write through `ctx.store`**, which joins the batch. `ctx.platform.db` is read-only there: a write through it throws `TransactionError`, raw SQL that does not start with `select` included. It does not see waiting writes, so an `afterCreate` does not find its own new row there (`ctx.store` gets it by id), and what it reads is not guarded.
+- **The outer `platform.db` is not caught.** A query on it inside a block or a hook runs at once and is not rolled back. The outer `store` throws there if the Worker has the `nodejs_compat` or `nodejs_als` flag; without one it also runs at once, on its own.
+- **After hooks run before the commit**, which can still fail if a guard does. So an email sent or a file written by an `afterCreate`, `afterUpdate` or `afterDelete` can be for a write that then comes back as `conflict` and was never saved. On SQLite a hook's side effect can also outlive a rollback, but only when a later step throws; on D1 another request is enough. Do such work after the write returned `ok`, not in a hook.
+- **A value that cannot be compared stops the write.** An integer beyond 2^53 that a JavaScript number cannot hold exactly loses digits when read, so a row holding one cannot be checked: every write to it, and every block that read it, is refused with `conflict` (the message says so). Fields of type `int` never hold one; a column filled by other code can.
+
+The probe costs one round trip per write (none for a single write with no after hook), and each one sends the guards and the whole queue again. So only the first 25 writes of a block are probed. From the 26th on, and for every write with the probe off (`cloudflarePlatform(env.DB, env.BUCKET, { probe: false })`), a conflict shows only at the commit: the write reports success, its after hooks run, and the block rejects (a single write still returns the failed `Result`). Statements sent by a block that reads one row and then makes n creates, measured in `tests/unit-isolation.test.ts`:
+
+| Writes | Probe on: batches, statements | Probe off: batches, statements |
+|---|---|---|
+| 10 | 11, 86 | 1, 11 |
+| 50 | 26, 426 | 1, 51 |
+| 200 | 26, 576 | 1, 201 |
+
+Without the limit of 25, the probe would send 1,426 statements for 50 writes and 20,701 for 200. Each row read adds one statement to every batch (more for a table of over 40 columns).
+
+**Not yet verified on production D1.** A guard is told apart by SQLite's error text, `bad JSON path: '...'`, which quotes the guard's name. This is tested on local D1 (miniflare and workerd), not on Cloudflare's. If production worded it without the name, batches would still abort and nothing partial would be written, but a failed guard would reject with a `TransactionError` that says its error was not recognised, in place of `conflict`, and with the probe on every probed write would reject the same way. The pull request that added this has a small Worker to check it once on your account. D1's limits on statements per batch and queries per request are not checked either; each guard and each write is one statement.
 
 ## Check a token
 
@@ -518,7 +559,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-270 tests pass on Node and 152 on Bun. On a local D1, 222 pass and 2 that need `store.transaction` are skipped: the store, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs) and tests for D1's own errors and values. Working today:
+363 tests pass on Node and 245 on Bun. On a local D1, 310 pass: the store, transaction, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs), tests for D1's own errors and values, and the store bundled and run in workerd. Skipped: 8 on Node and Bun and 4 on D1, each meant for the other kind of transaction. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL

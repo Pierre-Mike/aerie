@@ -14,11 +14,25 @@ export interface Platform<DB = unknown> {
   db: Kysely<DB>;
   storage?: Storage;
   /**
-   * "interactive": `db.transaction()` works, so `store.transaction` runs and each
-   * single write is atomic. "none" (the default): neither.
+   * How `store.transaction` and atomic single writes work.
+   * "interactive": `db.transaction()` works.
+   * "batch": no interactive transactions, but `batch` is atomic; writes are
+   * queued and sent as one batch at the end.
+   * "none" (the default): neither.
    */
-  transactions?: "interactive" | "none";
-  /** Runs a transaction block so that a query on `db` from inside it throws, not hangs. */
+  transactions?: "interactive" | "batch" | "none";
+  /**
+   * Needed for "batch": run the statements in order, all or none, each seeing the
+   * ones before it, and reject with the database's error message.
+   */
+  batch?: (statements: { sql: string; parameters: readonly unknown[] }[]) => Promise<unknown>;
+  /**
+   * "batch" only, default true: first try each write of a transaction in a batch
+   * that is undone, so a conflict shows at the write. A round trip a write, for
+   * the first 25 writes of a transaction; later ones are checked at the commit.
+   */
+  probe?: boolean;
+  /** "interactive" only: runs a block so that a query on `db` from inside it throws, not hangs. */
   isolate?: <T>(block: () => Promise<T>) => Promise<T>;
   // Future: queue, cache.
 }

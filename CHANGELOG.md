@@ -10,7 +10,8 @@
 - Entity files: `defineEntity`, `defineConfig`, and stores scoped with `only()` or a route's `uses`.
 - Every write is validated, with per-field errors, defaults and timestamps. Unique and not-null failures come back as `conflict` and `invalid`.
 - `list` takes `where`, `orderBy`, `limit` and `cursor`, on the store, the routes and the typed client.
-- `store.transaction(async (tx) => ...)` on the SQLite adapters: every write in the block lands or none does. Each single `create`, `update` and `delete` is atomic with its hooks. On D1 `transaction` rejects with `TransactionError`.
+- `store.transaction(async (tx) => ...)` on the SQLite adapters and on D1: every write in the block lands or none does. Each single `create`, `update` and `delete` is atomic with its hooks.
+- On D1 a transaction is one atomic batch: writes are queued, and guards abort the batch if a row that was read has changed (`conflict`) or a relation target is gone. `Platform.transactions` can be `"batch"`, with `Platform.batch` and `Platform.probe`; `cloudflarePlatform(d1, r2, { probe: false })` skips the trial batch per write, which only the first 25 writes of a block get. Inside a transaction on D1, `list` and `include` reject on a table with a write waiting, and `ctx.platform.db` is read-only. See "Transactions on D1" in the README. The guards rely on SQLite's `bad JSON path` error text, verified on local D1 only.
 - A build step that emits JavaScript and type declarations to `dist/`, so the package imports on plain Node.
 - CI: type check, tests on Node, on Bun and on a local Cloudflare D1, and a check that installs the packed tarball.
 - `test:d1` runs the store, route and HTTP suites on a local D1 through miniflare.
@@ -24,6 +25,12 @@
 
 ### Changed
 
+- On D1 (`cloudflarePlatform`), single writes used to run statement by statement with no transaction. They are now one atomic batch with their hooks, as on SQLite, which changes what existing D1 code sees:
+  - Returned where it used to succeed: `update` and `delete` return `conflict` (HTTP 409) when the row was changed or deleted by another request between the read and the commit, and `create` or `update` return `relation-not-found` when a `belongsTo` target was deleted meanwhile. Nothing is retried.
+  - Thrown as `TransactionError` in a hook that used to run: a write through `ctx.platform.db` (any query that is not a select); `list`, or `include` of a table, after the write or an earlier hook wrote to that table (an `afterCreate` listing its own entity); a call on the outer `store` (noticed only with the `nodejs_compat` or `nodejs_als` flag); `ctx.store` or `ctx.platform.db` kept and used after the write returned; and a failed `ctx.store` write that the hook ignores.
+  - Undone where it used to stay: the row, and what hooks wrote through `ctx.store`, when a hook throws.
+  - Read differently: `ctx.platform.db` in a hook does not see the row being written or other waiting writes; `update` returns the stored row merged with the patch, not a re-read; after hooks run before the commit, so their side effects can be for a write that then fails with `conflict`.
+  - A row holding an integer beyond 2^53 that a JavaScript number cannot hold exactly cannot be updated or deleted through the store on D1: the write returns `conflict`.
 - An included relation follows the target's `read` policy.
 - The package root exports library code only. The Cloudflare Workers entry, the sample config, routes, entity files, `wrangler.jsonc` and migration moved to `samples/worker/`.
 - `drizzle-orm` and `kysely-d1` are no longer installed with aerie. They and `better-sqlite3` are optional peer dependencies: add the ones your imports need.

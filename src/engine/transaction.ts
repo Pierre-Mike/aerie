@@ -1,20 +1,43 @@
-// The transaction runner behind `store.transaction` and every single write.
-// Commits when the block returns and every write in it succeeded. Rolls back on
-// a failed `Result`, a throw, or a failed write the block did not return.
+// The transaction behind `store.transaction` and every single write. It commits
+// when the block returns and every write in it succeeded, and rolls back on a
+// failed `Result`, a throw, or a failed write the block did not return.
+//
+// The platform picks how: an interactive database transaction (SQLite), or a
+// unit of work that ends in one atomic batch (D1, see unit.ts).
 //
 // Example:
-//   const value = await runTransaction(db, platform.isolate, async (trx, scope) => {
-//     await scope.track(write(trx));   // every call is tracked and awaited
+//   const transactions = transactionsOf(platform, refusalOf);
+//   await transactions?.run(async (session, scope) => {
+//     await scope.track(write(session));   // every call is tracked and awaited
 //     return "done";
 //   });
 
-import type { Kysely, KyselyPlugin } from "kysely";
+import type { KyselyPlugin } from "kysely";
 import type { Platform } from "./platform.ts";
+import { kyselySession, type DynDb, type Session } from "./session.ts";
+import { Unit, type Batch } from "./unit.ts";
+import { blockMarker } from "./block.ts";
+import { TransactionError } from "./errors.ts";
 
-/** A transaction that cannot be run or was used wrongly. */
-export class TransactionError extends Error {
-  override name = "TransactionError";
-}
+export { TransactionError };
+
+/** Why the database refused a write, as the store reports it. */
+export type Refusal = { kind: string; message: string };
+
+export type Work<T> = (session: Session, scope: Scope) => T | Promise<T>;
+
+export type Transactions = {
+  /**
+   * A batch platform may learn only at the commit that a write is refused:
+   * `refused` then gives the value, and without it the run rejects.
+   */
+  run: <T>(work: Work<T>, refused?: (refusal: Refusal) => T) => Promise<T>;
+  /**
+   * Set on a batch platform: throws when the outer store is used inside a block.
+   * An interactive adapter catches that in its driver (`Platform.isolate`).
+   */
+  refuseInside?: () => void;
+};
 
 export type Scope = {
   /** Register a store call, so the transaction never ends while it runs. */
@@ -33,15 +56,15 @@ const isFailedResult = (value: unknown) =>
   typeof value === "object" && value !== null &&
   (value as { ok?: unknown }).ok === false && "error" in value;
 
-export async function runTransaction<DB, T>(
-  db: Kysely<DB>,
+/** Runs a block and judges it: returns the value to commit, or throws to roll back. */
+async function judged<T>(
+  block: (scope: Scope) => T | Promise<T>,
   isolate: Platform["isolate"],
-  block: (trx: Kysely<DB>, scope: Scope) => T | Promise<T>,
+  end: () => void,
 ): Promise<T> {
   const pending = new Set<Promise<unknown>>();
   let failure: { error: unknown } | undefined;
   let ignored: TransactionError | undefined;
-  let ended = false;
 
   const scope: Scope = {
     track(call) {
@@ -61,42 +84,94 @@ export async function runTransaction<DB, T>(
       );
     },
   };
-  // A handle kept past the end would write outside any transaction.
-  const refuseWhenEnded: KyselyPlugin = {
-    transformQuery: ({ node }) => {
-      if (ended) throw new TransactionError("this transaction has ended");
-      return node;
-    },
-    transformResult: async ({ result }) => result,
-  };
-  const drain = async () => {
-    while (pending.size > 0) await Promise.allSettled(pending);
-  };
-
-  let rollback: Rollback | undefined;
+  const run = async () => block(scope);
+  let value: T;
+  let unawaited = false;
   try {
-    return await db.transaction().execute(async (trx) => {
-      const run = async () => block(trx.withPlugin(refuseWhenEnded), scope);
-      let value: T;
-      let unawaited = false;
-      try {
-        value = await (isolate ? isolate(run) : run());
-        unawaited = pending.size > 0;
-      } finally {
-        await drain();
-        ended = true;
-      }
-      if (isFailedResult(value)) throw (rollback = new Rollback(value));
-      if (failure) throw failure.error;
-      if (unawaited) {
-        throw new TransactionError("the block returned while a store call was running: await every call");
-      }
-      // Committing the rest would keep half of what the block meant to write.
-      if (ignored) throw ignored;
-      return value;
-    });
+    value = await (isolate ? isolate(run) : run());
+    unawaited = pending.size > 0;
+  } finally {
+    while (pending.size > 0) await Promise.allSettled(pending);
+    end();
+  }
+  if (isFailedResult(value)) throw new Rollback(value);
+  if (failure) throw failure.error;
+  if (unawaited) {
+    throw new TransactionError("the block returned while a store call was running: await every call");
+  }
+  // Committing the rest would keep half of what the block meant to write.
+  if (ignored) throw ignored;
+  return value;
+}
+
+/** A failed `Result` rolls back, and is still what the transaction resolves to. */
+async function unwrapRollback<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
   } catch (error) {
-    if (rollback && error === rollback) return rollback.value as T;
+    if (error instanceof Rollback) return error.value as T;
     throw error;
   }
+}
+
+function interactive(db: DynDb, isolate: Platform["isolate"]): Transactions {
+  return {
+    run: <T>(work: Work<T>) =>
+      unwrapRollback<T>(() =>
+        db.transaction().execute(async (trx) => {
+          let ended = false;
+          // A handle kept past the end would write outside any transaction.
+          const refuseWhenEnded: KyselyPlugin = {
+            transformQuery: ({ node }) => {
+              if (ended) throw new TransactionError("this transaction has ended");
+              return node;
+            },
+            transformResult: async ({ result }) => result,
+          };
+          const session = kyselySession(trx.withPlugin(refuseWhenEnded));
+          return judged((scope) => work(session, scope), isolate, () => void (ended = true));
+        }),
+      ),
+  };
+}
+
+function batched(
+  db: DynDb,
+  batch: Batch,
+  probe: boolean,
+  refusalOf: (error: unknown) => Refusal | null,
+): Transactions {
+  const marker = blockMarker(db);
+  return {
+    refuseInside: marker.refuseInside,
+    run: <T>(work: Work<T>, refused?: (refusal: Refusal) => T) =>
+      unwrapRollback<T>(async () => {
+        const unit = new Unit(db, batch, probe);
+        const value = await judged((scope) => work(unit, scope), marker.run, () => unit.end());
+        try {
+          await unit.commit();
+        } catch (error) {
+          const refusal = refusalOf(error);
+          if (!refusal) throw error;
+          if (refused) return refused(refusal);
+          throw new TransactionError(
+            `the transaction could not commit (${refusal.kind}: ${refusal.message}): nothing was written`,
+            { cause: refusal },
+          );
+        }
+        return value;
+      }),
+  };
+}
+
+/** The transactions of this platform, or `null` when it has none. */
+export function transactionsOf<DB>(
+  platform: Platform<DB>,
+  refusalOf: (error: unknown) => Refusal | null,
+): Transactions | null {
+  const db = platform.db as unknown as DynDb;
+  if (platform.transactions === "interactive") return interactive(db, platform.isolate);
+  if (platform.transactions !== "batch") return null;
+  if (!platform.batch) throw new Error('a platform with transactions: "batch" needs a `batch` function');
+  return batched(db, platform.batch, platform.probe ?? true, refusalOf);
 }

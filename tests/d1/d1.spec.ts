@@ -88,12 +88,47 @@ describe("on local D1", () => {
     expect(pages).toEqual([[7, 6], [4, 3], [1]]);
   });
 
-  // D1 has no interactive transactions. Rewrite this when D1 gets a unit of work (#23).
-  it("refuses store.transaction with TransactionError, before the block runs", async () => {
+  // D1 has no interactive transactions: a transaction is one batch, with guards
+  // that read D1's "bad JSON path" message (src/engine/unit.ts).
+  it("runs store.transaction as a batch: all rows or none", async () => {
     const { platform, store } = setup();
-    expect(platform.transactions ?? "none").toBe("none");
-    let ran = false;
-    await expect(store.transaction(() => void (ran = true))).rejects.toThrow(TransactionError);
-    expect(ran).toBe(false);
+    expect(platform.transactions).toBe("batch");
+    const both = await store.transaction(async (tx) => {
+      await tx.users.create({ email: "a@x.io" }, system);
+      return tx.users.create({ email: "b@x.io" }, system);
+    });
+    expect(both.ok).toBe(true);
+    const neither = await store.transaction(async (tx) => {
+      await tx.users.create({ email: "c@x.io" }, system);
+      return tx.users.create({ email: "a@x.io" }, system);
+    });
+    expect(neither).toMatchObject({ ok: false, error: { kind: "conflict" } });
+    const emails = await platform.db.selectFrom("users").select("email").orderBy("email").execute();
+    expect(emails).toEqual([{ email: "a@x.io" }, { email: "b@x.io" }]);
+  });
+
+  it("names a failed guard from D1's error", async () => {
+    const { platform, store } = setup();
+    const made = await store.users.create({ email: "a@x.io" }, system);
+    if (!made.ok) throw new Error(made.error.message);
+    const res = store.transaction(async (tx) => {
+      await tx.users.update(made.value.id, { age: 1 }, system);
+      await platform.db.updateTable("users").set({ age: 2 }).execute();
+    });
+    await expect(res).rejects.toThrow(TransactionError);
+    await expect(res).rejects.toMatchObject({
+      cause: { kind: "conflict", message: `users '${made.value.id}' was changed by another request` },
+    });
+  });
+
+  it("leaves no row when a single write's after hook throws", async () => {
+    const { platform } = setup();
+    const failing = defineConfig({
+      jwt: { secret: "unused" },
+      entities: [{ ...users, hooks: { afterCreate: () => Promise.reject(new Error("boom")) } }],
+    });
+    const store = createStore<DbOf<typeof config>>(failing, platform);
+    await expect(store.users.create({ email: "a@x.io" }, system)).rejects.toThrow("boom");
+    expect(await platform.db.selectFrom("users").selectAll().execute()).toEqual([]);
   });
 });
