@@ -37,4 +37,14 @@ describe("local D1", () => {
     const { platform } = await testStore({ jwt: { secret: "unused" }, entities: {} });
     expect(platform.transactions ?? "none").toBe("none");
   });
+
+  it("is what helpers.ts hands out: a failed insert carries D1's own error", async () => {
+    const { onD1, seededPlatform } = await import("../helpers.ts");
+    expect(onD1).toBe(true);
+    const platform = seededPlatform<{ users: { id: string; name: string; email: string } }>();
+    expect(platform.transactions ?? "none").toBe("none");
+    const again = { id: "alice", name: "alice", email: "again@example.com" };
+    const error = await platform.db.insertInto("users").values(again).execute().catch((e: Error) => e);
+    expect(error instanceof Error && error.message).toContain("D1_ERROR");
+  });
 });

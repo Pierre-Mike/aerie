@@ -518,7 +518,7 @@ Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relat
 
 ## Status
 
-270 tests pass on Node and 152 on Bun. On a local D1, 220 pass and 2 that need `store.transaction` are skipped: the store, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs) and tests for D1's own errors and values. Working today:
+270 tests pass on Node and 152 on Bun. On a local D1, 222 pass and 2 that need `store.transaction` are skipped: the store, route, HTTP and list fuzz suites (the fuzz and exhaustive rule tests with a sample of their inputs) and tests for D1's own errors and values. Working today:
 
 - Entities — fields (string/int/bool/datetime/file), policies (public / authenticated / roles / arbitrary expression rules via jsep), validation of every write with per-field errors, defaults and timestamps
 - Listing — filters, sort, limit and cursor paging, with common row rules compiled to SQL
