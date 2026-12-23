@@ -94,7 +94,14 @@ export function localD1Platform<DB>(): {
     batch: async (statements: Bound[]) => {
       await ready;
       const real = await opened;
-      return sent(() => real.batch(statements.map((s) => real.prepare(s.sql).bind(...s.params))));
+      const prepared = statements.map((s) => real.prepare(s.sql).bind(...s.params));
+      try {
+        return await sent(() => real.batch(prepared));
+      } finally {
+        // Held until the batch is done: miniflare frees a statement in workerd
+        // once Node collects its stub, which could happen before the batch is read.
+        prepared.length = 0;
+      }
     },
   } as unknown as D1Database;
 
