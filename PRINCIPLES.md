@@ -56,6 +56,35 @@ Something starts inside the feature that needs it. It becomes a shared module on
 
 Tests run on every adapter in CI (`.github/workflows/ci.yml` has jobs for Node, Bun and a local D1). A separate reviewer tries to break each change before it merges. Anything verified only locally is stated as such. The README said "Not yet verified on production D1" about transactions until a run on a real Cloudflare account confirmed them. That note is the model to follow.
 
+### 10. One manifest per slice
+
+A slice is one feature, and it has one manifest file. That file declares the table with Drizzle's own functions and, right beside it, the aerie entity: `fieldsFrom(table)` for the fields, plus policies, relations and hooks. One file answers what we store and who can touch it.
+
+```ts
+// slices/orders/manifest.ts
+import { defineEntity } from "aerie";
+import { fieldsFrom } from "aerie/drizzle";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const ordersTable = sqliteTable("orders", {
+  id: text("id").primaryKey(),
+  item: text("item").notNull(),
+  buyerId: text("buyerId").notNull(),
+});
+
+const own = { rule: "row.buyerId == auth.userId" };
+export const orders = defineEntity("orders", {
+  fields: fieldsFrom(ordersTable),
+  policies: { create: own, read: own, update: { roles: ["admin"] }, delete: { roles: ["admin"] } },
+});
+```
+
+Drizzle comes first. The manifest is a thin aerie layer around a Drizzle table, so column types, indexes and defaults stay Drizzle's. We don't generate tables. `drizzle-kit` reads them from the manifests to write migrations (its `schema` option accepts a glob), and aerie doesn't run them. Tables are declared in manifests and nowhere else.
+
+aerie is the platform: it owns the connection, the policy engine and the rules. Each slice owns its tables. When two slices need the same data, one of them owns it and the other goes through that slice's interface, never its tables. No shared database slice sits in the path of every change. `defineConfig` from `aerie` gathers the entities we pass to it.
+
+Not built yet: gathering manifests automatically; checks that tables live only in manifests, that a slice stays out of another's tables, and that the table name and column keys match what aerie reads and writes; row types from `fieldsFrom` (we use Drizzle's `InferSelectModel`).
+
 ## Before adding to a module
 
 Answer each question with yes or no. One "no" means the change is not ready.
@@ -67,6 +96,7 @@ Answer each question with yes or no. One "no" means the change is not ready.
 5. Is it safe with no options set: caller named, rules checked, lists capped?
 6. Does the module still work without knowing about any other module?
 7. Do the reference page, its honesty test and the tests for every adapter cover it?
+8. Is every table declared in the manifest of the one slice that owns it?
 
 ## What we say no to
 
@@ -76,3 +106,5 @@ Answer each question with yes or no. One "no" means the change is not ready.
 - Business logic in a shared module.
 - Anything the reference page cannot explain in a few lines.
 - Claims we have not tested, or local results presented as verified on the real cloud service.
+- Generating Drizzle tables from an aerie file.
+- A shared slice that owns every table.
