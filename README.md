@@ -268,7 +268,7 @@ if (res.ok) {
 
 | Option | Meaning |
 |---|---|
-| `where` | A value means equality; `{ in: [...] }`, `gt`, `gte`, `lt`, `lte` otherwise. All conditions are joined with AND. `null` finds unset optional fields. Bools take equality and `in`. An empty `in` matches nothing; a condition that is `undefined` is left out |
+| `where` | A value means equality; `{ in: [...] }`, `gt`, `gte`, `lt`, `lte` otherwise. All conditions are joined with AND. `null` (or `{ null: true }`) finds unset optional fields, `{ null: false }` the set ones. Bools take equality, `in` and `null`. An empty `in` matches nothing; a condition that is `undefined` is left out |
 | `orderBy` | One field, `"title"` ascending or `"-title"` descending, with `id` as tie-breaker. Default `"id"` |
 | `limit` | Default 50, at most 200. Anything else is `invalid` |
 | `cursor` | The `nextCursor` of the page before, with the same `orderBy`. Anything else is `invalid` |
@@ -281,6 +281,7 @@ On the routes the same options are query parameters, and the body is `{ "rows": 
 GET /api/orders?where[status]=paid&where[total][gte]=100&orderBy=-createdAt&limit=20
 GET /api/orders?where[buyerId][in]=alice&where[buyerId][in]=bob&include=buyer&cursor=WyJp...
 GET /api/orders?where[note][null]=true          # the field is not set
+GET /api/orders?where[note][null]=false         # the field is set
 GET /api/orders?where[buyerId][none]=true       # an empty `in`: no rows (only `true`, and not beside `in`)
 ```
 

@@ -28,6 +28,7 @@ const RANGE = { gt: ">", gte: ">=", lt: "<", lte: "<=" } as const;
 function condition(eb: Eb, { field, op, value }: Condition): Expression<SqlBool> {
   const col = field as never;
   if (op === "in") return inList(field, value as unknown[]);
+  if (op === "null") return eb(col, value ? "is" : "is not", null);
   if (op === "eq") return eb(col, value === null ? "is" : "=", value as never);
   return eb(col, RANGE[op], value as never);
 }
