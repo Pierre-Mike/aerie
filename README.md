@@ -34,6 +34,8 @@ That's it. Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD ro
 
 Writing an app with a coding agent? Give it [`llms.txt`](./llms.txt): the whole library on one page, shipped in the package.
 
+How we decide what goes into aerie: [design principles](./PRINCIPLES.md).
+
 ## Why
 
 80% of apps are auth + CRUD. Building it should be one file.
