@@ -96,20 +96,20 @@ describe("validation on create", () => {
     expect(problems(bad)).toEqual(["invalid", [{ name: "photo", problem: "expected file, got number" }]]);
   });
 
-  it.each(["2024-02-29", "2024-05-01T10:30Z", "2024-05-01T10:30:00.123+02:00"])(
+  it.each(["2024-02-29T00:00Z", "2024-05-01T10:30Z", "2024-05-01T10:30:00.123+02:00"])(
     "datetime accepts %s",
     async (due) => {
       expect((await (await open()).items.create({ ...item, due }, system)).ok).toBe(true);
     },
   );
 
-  it.each(["tomorrow", "2023-02-29", "2024-13-01", "2024-05-01T25:00Z", "2024-05-01 10:30:00", "05/01/2024"])(
+  it.each(["tomorrow", "2023-02-29T00:00Z", "2024-13-01T00:00Z", "2024-05-01T25:00Z", "2024-05-01 10:30:00", "05/01/2024"])(
     "datetime rejects %s",
     async (due) => {
       const res = await (await open()).items.create({ ...item, due }, system);
       expect(problems(res)).toEqual([
         "invalid",
-        [{ name: "due", problem: "expected datetime (ISO 8601), got string" }],
+        [{ name: "due", problem: "expected datetime (ISO 8601 with a zone, such as 2024-05-01T10:30:00Z), got string" }],
       ]);
     },
   );

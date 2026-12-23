@@ -26,7 +26,7 @@ export const orders = defineEntity("orders", {
     item: "string",                             // a bare type is required
     quantity: "int",                            // safe whole number
     paid: { type: "bool", default: false },     // may be left out on create
-    dueAt: { type: "datetime", required: false }, // ISO 8601 string; may be left out or null
+    dueAt: { type: "datetime", required: false }, // ISO 8601 with a zone, or a Date; kept as UTC "...Z"; no date alone
     receipt: { type: "file", required: false }, // a storage key, a string
     buyerId: "string",
   },
@@ -109,8 +109,7 @@ import { cfg } from "./shop.ts";
 import { payAndReorder, placeOrder } from "./order.ts";
 it("works as documented", async () => {
   const { store, platform } = await testStore(cfg); // fresh in-memory database, tables made from cfg
-  // Ids are generated: seed targets first and use the returned rows.
-  const { users } = await seed(store, { users: [{ name: "ann" }, { name: "bob" }] });
+  const { users } = await seed(store, { users: [{ name: "ann" }, { name: "bob" }] }); // ids are generated: use these
   const ann = testAuth({ userId: users[0]!.id }), bob = testAuth({ userId: users[1]!.id, role: "user" });
   const made = await placeOrder(store, ann, "tea", 2); // value: the whole row, paid: false
   if (!made.ok) throw new Error(made.error.message);
@@ -120,6 +119,7 @@ it("works as documented", async () => {
   // A wrong type does not compile, so cast that one value to test it. Never cast the whole input.
   const bad = await store.orders.create({ item: "tea", quantity: "2" as any, buyerId: ann.userId }, { auth: ann });
   expect(bad.ok ? null : bad.error.fields).toEqual([{ name: "quantity", problem: "expected int, got string" }]);
+  expect((await store.orders.list({ auth: ann, where: { dueAt: "2030-01-01" } })).ok).toBe(false); // no zone: invalid
   const got = await store.orders.get(id, { auth: ann, include: ["buyer"] });
   expect(got.ok && (got.value as any).buyer.name).toBe("ann"); // included rows are not in the row type
   const denied = await store.orders.get(id, { auth: null }), noRole = await store.orders.delete(id, { auth: ann });

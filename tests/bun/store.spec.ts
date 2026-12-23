@@ -27,6 +27,7 @@ await import("../rule-writes.test.ts");
 await import("../unit.test.ts");
 await import("../unit-isolation.test.ts");
 await import("../list-default-order.test.ts");
+await import("../datetime.test.ts");
 
 describe("bun:sqlite adapter", () => {
   type T = { parent: { id: string }; child: { id: string; parentId: string } };

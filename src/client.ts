@@ -72,10 +72,14 @@ function addListParams(params: URLSearchParams, query: ListQuery<Record<string, 
   if (cursor !== undefined && cursor !== null) params.set("cursor", cursor);
 }
 
+/** A `Date` goes as ISO text; an invalid one as text the server refuses. */
+const asText = (value: unknown) =>
+  value instanceof Date && !Number.isNaN(value.getTime()) ? value.toISOString() : String(value);
+
 function addFilter(params: URLSearchParams, key: string, filter: unknown): void {
   if (filter === undefined) return;
   if (filter === null) return params.set(`${key}[null]`, "true");
-  if (typeof filter !== "object") return params.set(key, String(filter));
+  if (typeof filter !== "object" || filter instanceof Date) return params.set(key, asText(filter));
   for (const [op, value] of Object.entries(filter)) {
     if (value === undefined) continue;
     const values: unknown[] = Array.isArray(value) ? value : [value];
@@ -83,7 +87,7 @@ function addFilter(params: URLSearchParams, key: string, filter: unknown): void 
     if (values.includes(null)) throw new TypeError(`${key}[${op}] cannot take null`);
     // No parameters at all would mean no filter, so an empty list has its own.
     if (values.length === 0) params.set(`${key}[none]`, "true");
-    for (const item of values) params.append(`${key}[${op}]`, String(item));
+    for (const item of values) params.append(`${key}[${op}]`, asText(item));
   }
 }
 

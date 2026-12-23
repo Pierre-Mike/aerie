@@ -19,7 +19,7 @@
 import type { Auth, Cfg, EntityDef, HookCtx, InputOf, Policy } from "./types.ts";
 import type { Platform } from "./platform.ts";
 import { evaluate, rowAllowed, type Decision } from "./policy.ts";
-import { validate, type FieldProblem } from "./validate.ts";
+import { canonicalDates, validate, type FieldProblem } from "./validate.ts";
 import { failedTable, notNullFailure, uniqueConflict } from "./conflict.ts";
 import { columnsOf, defaultSort } from "./columns.ts";
 import { parseList, type ListQuery, type Page } from "./list-options.ts";
@@ -438,7 +438,11 @@ function entityStore(
     async create(values, auth, opened) {
       let row: Row = { id: crypto.randomUUID(), ...values };
       if (entity.timestamps) row["createdAt"] = row["updatedAt"] = new Date().toISOString();
-      if (hooks.beforeCreate) row = await hooks.beforeCreate(row, hookCtx(auth));
+      if (hooks.beforeCreate) {
+        const dated = canonicalDates(columns, await hooks.beforeCreate(row, hookCtx(auth)));
+        if (!dated.ok) return err("invalid", dated.message, dated.fields);
+        row = dated.value;
+      }
       // A create rule is about the row that will be written, hook changes included.
       if (!writeAllowed(entity.policies.create, auth, row)) return FORBIDDEN;
       const fkErr = await validateBelongsTo(row);
@@ -459,7 +463,11 @@ function entityStore(
         existing = found.value;
       }
       let filtered = patch;
-      if (hooks.beforeUpdate) filtered = await hooks.beforeUpdate(filtered, existing, hookCtx(auth));
+      if (hooks.beforeUpdate) {
+        const dated = canonicalDates(columns, await hooks.beforeUpdate(filtered, existing, hookCtx(auth)));
+        if (!dated.ok) return err("invalid", dated.message, dated.fields);
+        filtered = dated.value;
+      }
       // Nothing left to write: hand back the row as it is.
       if (Object.keys(filtered).length === 0) return ok(existing);
       // The update rule held for the row as it was; it must hold for the row as
