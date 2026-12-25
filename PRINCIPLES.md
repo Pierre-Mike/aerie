@@ -31,14 +31,14 @@ Each module has a short reference that a small model can read once. For the data
 
 ### 4. Failures are values
 
-A call returns `{ ok: true, value }` or `{ ok: false, error }`. The error has one of a small, closed set of kinds. The store has six: `denied`, `forbidden`, `not-found`, `invalid`, `relation-not-found` and `conflict` (`StoreErrorKind` in `src/engine/store.ts`). Every error should say what to do next. `invalid` does this today: it names the field and the problem, such as `expected int, got string`. The other kinds carry a message, and that message must also say what to do next.
+A call returns `{ ok: true, value }` or `{ ok: false, error }`. The error has one of a small, closed set of kinds. The store has six: `denied`, `forbidden`, `not-found`, `invalid`, `relation-not-found` and `conflict` (`StoreErrorKind` in `src/engine/store.ts`). Every error should say what to do next. `invalid` does this today: it names the field and the problem, such as `expected int, got string`. The other kinds carry a message, and that message should also say what to do next.
 
 ### 5. Safe by default
 
 - Every call names its caller. A store call takes `auth`: a signed-in caller, `null` for anonymous, or `"system"` for trusted code.
 - The store checks rules on reads and on writes. An update must pass its rule for the stored row and for the row after the patch.
-- `list` returns 50 rows by default and 200 at most, with a `nextCursor` for the next page (`src/engine/list-options.ts`).
-- The store loads only what you ask for. Related rows come only with `include`.
+- Lists are capped and paged. The store's `list` returns 50 rows by default and 200 at most, with a `nextCursor` for the next page (`src/engine/list-options.ts`).
+- A module loads only what you ask for. Related rows come only with `include`.
 
 ### 6. Scoped by default
 
