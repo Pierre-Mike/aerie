@@ -1,6 +1,6 @@
 # Design principles
 
-aerie is a family of deep modules: each one does a lot behind a small surface, and they all share one shape. A module is done when a small model builds a correct feature from one reference page without reading the library's source.
+aerie is a family of deep modules. Each one does a lot behind a small API, and they all share one shape. A module is done when a small model builds a correct feature from one reference page without reading the library's source.
 
 We measured that once, on the database module: 8 of 8 trial runs built a correct feature from [`llms.txt`](./llms.txt) alone. The trial used one simple entity and did not cover relations, transactions or routes.
 
@@ -17,7 +17,7 @@ More modules may follow. With one way of doing everything, a person or a model w
 
 ### 1. Deep modules
 
-A module has a small surface and hides a lot. The caller never needs to know what is behind it. `store.transaction(async (tx) => ...)` reads the same on SQLite and on Cloudflare D1, although on D1 it becomes one batch with guards (`src/engine/transaction.ts`). We prefer removing an option to adding one.
+A module has a small API and hides a lot. The caller never needs to know what is behind it. `store.transaction(async (tx) => ...)` reads the same on SQLite and on Cloudflare D1, although on D1 it becomes one batch with guards (`src/engine/transaction.ts`). We prefer removing an option to adding one.
 
 ### 2. One shape for every module
 
@@ -31,14 +31,14 @@ Each module has a short reference that a small model can read once. For the data
 
 ### 4. Failures are values
 
-A call returns `{ ok: true, value }` or `{ ok: false, error }`. The error has one of a small, closed set of kinds. The store has six: `denied`, `forbidden`, `not-found`, `invalid`, `relation-not-found` and `conflict` (`StoreErrorKind` in `src/engine/store.ts`). Every error should say what to do next. `invalid` does this today: it names the field and the problem, such as `expected int, got string`. The other kinds carry a message and are held to the same bar.
+A call returns `{ ok: true, value }` or `{ ok: false, error }`. The error has one of a small, closed set of kinds. The store has six: `denied`, `forbidden`, `not-found`, `invalid`, `relation-not-found` and `conflict` (`StoreErrorKind` in `src/engine/store.ts`). Every error should say what to do next. `invalid` does this today: it names the field and the problem, such as `expected int, got string`. The other kinds carry a message, and that message should also say what to do next.
 
 ### 5. Safe by default
 
 - Every call names its caller. A store call takes `auth`: a signed-in caller, `null` for anonymous, or `"system"` for trusted code.
-- Rules are checked on reads and on writes. An update must pass its rule for the stored row and for the row after the patch.
-- Lists are capped and paged. `list` returns 50 rows by default and 200 at most, with a `nextCursor` (`src/engine/list-options.ts`).
-- Nothing is loaded unless asked for. Related rows come only with `include`.
+- The store checks rules on reads and on writes. An update must pass its rule for the stored row and for the row after the patch.
+- Lists are capped and paged. The store's `list` returns 50 rows by default and 200 at most, with a `nextCursor` for the next page (`src/engine/list-options.ts`).
+- A module loads only what you ask for. Related rows come only with `include`.
 
 ### 6. Scoped by default
 
@@ -54,7 +54,7 @@ Something starts inside the feature that needs it. It becomes a shared module on
 
 ### 9. Proven, and said plainly when it isn't
 
-Tests run on every adapter in CI (`.github/workflows/ci.yml` has jobs for Node, Bun and a local D1). A separate reviewer tries to break each change before it merges. Anything verified only locally is stated as such. The README said "Not yet verified on production D1" about transactions until a run on a real Cloudflare account confirmed them. That note is the model to follow.
+Tests run on every adapter in CI (`.github/workflows/ci.yml` has jobs for Node, Bun and a local D1). A separate reviewer tries to break each change before it merges. If we have verified something only locally, we say so. The README said "Not yet verified on production D1" about transactions until a run on a real Cloudflare account confirmed them. That note is the model to follow.
 
 ### 10. One manifest per slice
 
@@ -81,7 +81,7 @@ export const orders = defineEntity("orders", {
 
 Drizzle comes first. The manifest is a thin aerie layer around a Drizzle table, so column types, indexes and defaults stay Drizzle's. `fieldsFrom` is typed, so the row types come from the table as well: `DbOf<typeof cfg>` is the whole database type, and we write no row type by hand. We don't generate tables. `drizzle-kit` reads them from the manifests to write migrations (its `schema` option accepts a glob), and aerie doesn't run them. Tables are declared in manifests and nowhere else.
 
-aerie is the platform: it owns the connection, the policy engine and the rules. Each slice owns its tables. When two slices need the same data, one of them owns it and the other goes through that slice's interface, never its tables. No shared database slice sits in the path of every change. `defineConfig` from `aerie` gathers the entities we pass to it.
+aerie is the platform: it owns the connection, the policy engine and the rules. Each slice owns its tables. When two slices need the same data, one of them owns it and the other goes through that slice's interface, never its tables. We don't build a shared database slice that every change has to go through. `defineConfig` from `aerie` gathers the entities we pass to it.
 
 Not built yet: gathering manifests automatically; checks that tables live only in manifests, that a slice stays out of another's tables, and that the table name matches the entity's (`fieldsFrom` already refuses a column key that is not the column name).
 
@@ -91,7 +91,7 @@ Answer each question with yes or no. One "no" means the change is not ready.
 
 1. Can a small model use it from the reference page alone?
 2. Does it work the same on every adapter, or is the difference in the table?
-3. Did the surface get smaller or stay the same? If it grew, do at least two features need the addition?
+3. Did the API get smaller or stay the same? If it grew, do at least two features need the addition?
 4. Does every failure come back as a value, with a kind from the closed set and a next step?
 5. Is it safe with no options set: caller named, rules checked, lists capped?
 6. Does the module still work without knowing about any other module?
