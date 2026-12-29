@@ -1,4 +1,4 @@
-// The store suites (store, validation, list, list-fuzz, transaction, testing, rule-writes, unit, unit-isolation and the rest) and the storage ones on bun:sqlite. Run with `bun test` (bunfig.toml points it
+// The store suites (store, validation, list, list-fuzz, transaction, testing, rule-writes, unit, unit-isolation, create-tables, migrations and the rest) and the storage ones on bun:sqlite. Run with `bun test` (bunfig.toml points it
 // here). vitest does not see this file: it only includes *.test.ts.
 //
 // Those files run unchanged: bun maps its "vitest" import to
@@ -13,6 +13,8 @@ import { Database } from "bun:sqlite";
 import { sql } from "kysely";
 import { bunSqlitePlatform } from "../../src/adapters/bun-sqlite.ts";
 import { uniqueConflict } from "../../src/engine/conflict.ts";
+import { defineEntity } from "../../src/engine/entity.ts";
+import { createTables } from "../../src/testing.ts";
 
 mock.module("../../src/adapters/node-sqlite.ts", () => ({
   nodeSqlitePlatform: bunSqlitePlatform,
@@ -34,6 +36,8 @@ await import("../four-defaults-review.test.ts");
 await import("../storage.test.ts");
 await import("../storage-adapters.test.ts");
 await import("../sigv4.test.ts");
+await import("../create-tables.test.ts");
+await import("../migrations.test.ts");
 
 describe("bun:sqlite adapter", () => {
   type T = { parent: { id: string }; child: { id: string; parentId: string } };
@@ -50,6 +54,14 @@ describe("bun:sqlite adapter", () => {
   it("is what the store suite above ran on", async () => {
     const { nodeSqlitePlatform } = await import("../../src/adapters/node-sqlite.ts");
     expect((nodeSqlitePlatform().raw as unknown) instanceof Database).toBe(true);
+  });
+
+  it("createTables takes its raw database, and is done when it returns", () => {
+    const { raw } = bunSqlitePlatform();
+    const policies = { create: "public", read: "public", update: "public", delete: "public" } as const;
+    const done: void = createTables(raw, [defineEntity("notes", { fields: { text: "string" }, policies })]);
+    expect(done).toBeUndefined();
+    expect(raw.query("select name from sqlite_master where type = 'table'").all()).toEqual([{ name: "notes" }]);
   });
 
   it("a unique failure from bun:sqlite is recognised by the store's check", async () => {

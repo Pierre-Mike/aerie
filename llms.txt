@@ -66,7 +66,7 @@ const jwt = { secret: "at-least-32-bytes-of-secret-for-hs256!!" }; // load from 
 export const cfg = defineConfig({ jwt, entities: [users, orders] });
 export type DB = DbOf<typeof cfg>; // DB["orders"]: { id: string; item: string; quantity: number; paid: boolean; dueAt?: string | null; ... }
 ```
-- `drizzle-kit` writes migrations from the manifests and you apply them; aerie runs none and `createStore` makes no tables: `bunx --bun drizzle-kit generate --dialect sqlite --schema "./slices/*/manifest.ts" --out ./drizzle` (keep `--bun`; `npx` on Node).
+- `drizzle-kit` writes migrations from the manifests, and `createStore` makes no tables: `bunx --bun drizzle-kit generate --dialect sqlite --schema "./slices/*/manifest.ts" --out ./drizzle` (keep `--bun`; `npx` on Node). The `migrations` option below runs them on Bun and Node; on D1 you apply them (`wrangler d1 migrations apply`).
 - `.unique()` (a table-level `uniqueIndex` is not read) means `unique: true`: a repeat is `conflict`, several nulls are fine. The migration must make that index, or the first write throws with the SQL to run.
 - Index `(createdAt, id)` for the default list order, and `(fk, createdAt, id)` for included children.
 - Hand-written `fields: { name: "string" }` are only for tableless tests and sketches.
@@ -84,11 +84,9 @@ export type DB = DbOf<typeof cfg>; // DB["orders"]: { id: string; item: string; 
 import { buildApp, createStore } from "aerie";
 import { bunSqlitePlatform } from "aerie/adapters/bun-sqlite";
 import { createVerifier } from "aerie/auth";
-import { drizzle } from "drizzle-orm/bun-sqlite";
-import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 import { cfg, type DB } from "./shop.ts";
-const { platform, raw } = bunSqlitePlatform<DB>("app.db");            // default ":memory:"
-migrate(drizzle(raw), { migrationsFolder: "./drizzle" });             // what drizzle-kit wrote
+// (file = ":memory:", storage?, { migrations? }): runs the files of ./drizzle that app.db has not run yet
+const { platform } = bunSqlitePlatform<DB>("app.db", undefined, { migrations: "./drizzle" }); // also returns `raw`
 export const store = createStore<DB>(cfg, platform);
 export const app = buildApp(cfg, platform);                           // Hono app; { crud: false }: no /api/<entity>
 export const verify = createVerifier(cfg.jwt);                        // await verify(token): { ok, value: Auth }
@@ -107,6 +105,8 @@ export const payAndReorder = (store: Store<DB>, auth: Auth, id: string) =>
     return placeOrder(tx, auth, paid.value.item, paid.value.quantity);
   });
 ```
+`migrations` is the folder `drizzle-kit generate` wrote (numbered `.sql` files and `meta/_journal.json`); Drizzle's migrator runs it and counts in the table `__drizzle_migrations`. A file that has tables but not that one throws and nothing is run: open a new file. `nodeSqlitePlatform` takes the same three arguments. Without the option no table is made.
+
 `auth` on every store call is an `Auth` (`{ userId, role?, raw }`), `null` (anonymous) or `"system"` (skips all policies, for trusted code only). `createVerifier(jwt)` turns a token into `Auth`; its error kinds are listed below (other failures, such as an unreachable JWKS URL, throw). The routes are GET, POST `/api/<entity>` and GET, PATCH, DELETE `/api/<entity>/:id`, with `Authorization: Bearer`.
 
 ## Test the functions: every store call and the test kit
@@ -171,6 +171,7 @@ it("works as documented", async () => {
 - An included `hasMany` holds 200 rows at most, and `<name>NextCursor`: `null`, or pass it to `list` with `where` on the fk.
 - `await store.transaction(async (tx) => ...)` commits only if every write succeeded: return a failed result to get it back; ignore one, or throw, and it rejects. No nesting. On D1, one batch: no `list`/`include` of a table it wrote; a row changed meanwhile is a `conflict`, single writes too, after its after hooks ran.
 - `testStore(cfg)` resolves to `{ store, platform }` on `bun:sqlite` or, on Node, better-sqlite3. It builds tables from the entities, not your migrations: only the `unique` and `(createdAt, id)` indexes, no foreign keys or SQL defaults.
+- `createTables(raw, [users, orders])` makes those same tables in a database you opened (`raw` of `bunSqlitePlatform` or `nodeSqlitePlatform`), with no `await`: for a database without migrations. Call it once per slice, and again at will: a table already there with the same columns (name, type, not null, primary key) is kept with its rows; one with other columns throws, naming the table, and the call changes nothing.
 - `seed(store, { entity: rows })` writes with `"system"` in key order, returns the rows under the same keys and throws at the first bad one, naming the entity, the row and the field. `testAuth({ userId, role? })` is an `Auth`; `testToken(claims, secret)` signs a token that lasts one hour.
 
 ## Do not
@@ -185,7 +186,7 @@ Each name is listed once, under the first module below that exports it.
   `Platform`, `Storage`, `FieldProblem`, `Store`, `TxStore`, `AnyStore`, `EntityStore`, `StoreAuth`, `StoreOpts`,
   `StoreReadOpts`, `StoreListOpts`, `StoreError`, `StoreErrorKind`, `Result`, `Lazy`, `Page`, `ListQuery`, `Where`,
   `Filter`, `OrderBy`
-- `aerie/testing`: `testStore`, `seed`, `testAuth`, `testToken`
+- `aerie/testing`: `testStore`, `createTables`, `seed`, `testAuth`, `testToken`
 - `aerie/types`: `RouteDefAny`, `PlatformLite`, `Vars`
 - `aerie/auth`: `createVerifier`, `VerifyToken`, `VerifierOpts`, `AuthError`, `AuthErrorKind`
 - `aerie/client`: `createClient` (typed HTTP client), `ClientError`, `Client`, `ClientOpts`, `EntityClient`

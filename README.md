@@ -89,8 +89,8 @@ A Bun install from `github:` leaves out the tests and samples (`.gitattributes`)
 |---|---|
 | `aerie/drizzle` | `drizzle-orm` |
 | `aerie/adapters/cloudflare` | `kysely-d1`, and `@cloudflare/workers-types` (or `wrangler types`) for the D1 and R2 types; with `dist/` missing, list them in your `tsconfig.json` |
-| `aerie/adapters/node-sqlite` | `better-sqlite3`, and `@types/better-sqlite3` for its types |
-| `aerie/adapters/bun-sqlite` | nothing; `@types/bun` for the types |
+| `aerie/adapters/node-sqlite` | `better-sqlite3`, and `@types/better-sqlite3` for its types; `drizzle-orm` for the `migrations` option |
+| `aerie/adapters/bun-sqlite` | nothing; `@types/bun` for the types; `drizzle-orm` for the `migrations` option |
 
 ## Quick start
 
@@ -744,6 +744,19 @@ await store.posts.list({ auth: testAuth({ userId: users[0]!.id }) });
 
 `testStore` uses `bun:sqlite` on Bun and better-sqlite3 on Node, and returns `{ store, platform }` (pass `platform` to `buildApp` to test routes). Its tables have a unique index for each `unique` field, and no foreign keys. `seed` writes with `"system"` auth, returns the created rows and throws at the first bad one. Ids are generated.
 
+`createTables` makes the same tables in a database you opened yourself, for example one that several features share in a test:
+
+```ts
+import { bunSqlitePlatform } from "aerie/adapters/bun-sqlite";
+import { createTables } from "aerie/testing";
+
+const { platform, raw } = bunSqlitePlatform<DB>();   // or nodeSqlitePlatform
+createTables(raw, [users]);                          // synchronous: the tables are there on the next line
+createTables(raw, [posts]);                          // once per feature, on the same database
+```
+
+It can be called again. A table that is already there with the same columns (name, type, not null and primary key) is kept with its rows, and a missing index is added. For a table with other columns it throws an error that names the table and the columns, and the call changes nothing. It doesn't alter or drop a table: that is a migration's work. These tables are not the ones your migrations make: they have no foreign keys, no SQL defaults and only the `unique` and `(createdAt, id)` indexes. It needs the synchronous `raw` of a SQLite adapter, so it doesn't run on D1.
+
 It also mints tokens without any signing code:
 
 ```ts
@@ -785,6 +798,16 @@ bunx --bun drizzle-kit generate    # emits SQL migration
 bunx --bun drizzle-kit push        # applies to D1 / SQLite / Postgres
 ```
 
+On Bun and Node, the SQLite adapters run those files when they open the database:
+
+```ts
+import { bunSqlitePlatform } from "aerie/adapters/bun-sqlite";   // nodeSqlitePlatform takes the same arguments
+
+const { platform } = bunSqlitePlatform<DB>("app.db", undefined, { migrations: "./drizzle" });
+```
+
+`migrations` is the folder `drizzle-kit generate` wrote: the numbered `.sql` files and `meta/_journal.json`. The files the database hasn't run yet are run before the call returns, by Drizzle's own migrator (`drizzle-orm/bun-sqlite/migrator` or `drizzle-orm/better-sqlite3/migrator`), which keeps count in the table `__drizzle_migrations`. So the option needs `drizzle-orm` installed. A database that already has tables but no `__drizzle_migrations` table was not made by these files. The call then throws an error that says so and runs nothing, where the first file would have failed with "table already exists". Without the option the adapters make and run nothing, as before. On D1 you apply the files yourself, with `wrangler d1 migrations apply`.
+
 Drizzle owns columns + migrations. Aerie owns auth, policies, CRUD, hooks, relations, the typed client. Same approach works against any Drizzle-supported DB. End-to-end runnable example in [`samples/posts/`](./samples/posts/); a Cloudflare Workers app is in [`samples/worker/`](./samples/worker/).
 
 For an app split into features, we keep each table beside its entity in one manifest per feature: see [One manifest per slice](./PRINCIPLES.md#10-one-manifest-per-slice).
@@ -802,7 +825,7 @@ For an app split into features, we keep each table beside its entity in one mani
 - JWT verify — HS256 shared secret or remote JWKS (Clerk / Auth0 / Better-Auth)
 - Storage — `aerie/storage`: signed uploads and downloads, large files in parts, R2, disk and memory adapters, sample upload and download routes
 - Typed client — `createClient<DB>()` derives shapes from the config
-- Test kit — `testStore` and `seed` in `aerie/testing`; a one-page reference in `llms.txt`
+- Test kit — `testStore`, `createTables` and `seed` in `aerie/testing`; a one-page reference in `llms.txt`
 - In-process store — `createStore<DB>()` runs the same engine without HTTP; CRUD routes optional via `buildApp(cfg, platform, { crud: false })`
 - D1 adapter (Workers), better-sqlite3 adapter (Node), bun:sqlite adapter (Bun)
 - Drizzle bridge — `fieldsFrom(table)` derives typed aerie fields, and so the row types, from a Drizzle schema; migrations via `drizzle-kit`
